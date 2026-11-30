@@ -1,1 +1,11 @@
+# moneybeam: a local web page (money calendar) run by the systemd user service
+# moneybeam.service on 127.0.0.1:3120. systemd starts it, not hyperbeam, so there is
+# no [[service]] here (a second copy would fight over the port). Never restart it from here.
 path = "~/projects/moneybeam"
+port = 3120
+
+[commands]
+test = "uv run --group dev pytest"
+version = "moneybeam version"
+help = "moneybeam help"
+# install and update are left out on purpose: both restart moneybeam.service.
