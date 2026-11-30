@@ -79,7 +79,7 @@ def claude_panes():
 def restart_claude(pane, path, manager=False):
     """Restart Claude in a pane with --continue: the pane gets a fresh shell in its directory, then the command is typed (the manager's own command for the manager)."""
     tmux("respawn-pane", "-k", "-t", pane, "-c", path, check=False)
-    send_line(pane, manager_cmd(cont=True) if manager else f"{claude_base()} --continue || {claude_base()}")
+    send_line(pane, manager_launch_cmd(cont=True) if manager else f"{claude_base()} --continue || {claude_base()}")
 
 
 def do_update(branch=None, yes=False):

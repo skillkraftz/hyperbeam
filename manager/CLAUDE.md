@@ -49,5 +49,19 @@ hyperbeam, `hyperbeam NAME update` for a project), `close` the worker, then send
 - `hyperbeam.md`: hyperbeam as a system, with the problems that need solving.
 - `inbox/`: exports from claude.ai the user drops here. Read them into the notes when asked, then say what you folded in. Don't keep the export's text.
 - Keep notes short and current: rewrite instead of appending; when an idea is replaced, delete the old one; when work is done, collapse it into one line.
-- When the user says "wrap up", or the conversation is getting long: update the notes, `git add -A && git commit` in this folder, then tell the user to `/clear`.
-  The next conversation starts from the notes, not from this chat.
+- `handoff.md`: at most 15 lines, overwritten every time. Where we left off per project, what is queued, what waits on the user. Next to `now.md`; read both at a fresh start.
+- When the user says "wrap up", or the conversation is getting long: do the steps of "When Done is pressed" without the approval part (no answer file),
+  commit in this folder. The next conversation starts from the notes, not from this chat.
+
+## When Done is pressed
+The sidebar's Done sends you a message: `Done was pressed. Findings: <path>. Usage: N%. ... Answer file: <path>.answer.json`. Read the findings file (plain sentences per project), then:
+1. Do what is yours: merge PRs you already reviewed and the user approved, `close` finished workers, drop stray worktrees only if their branch is merged. When you have read a findings file, move it to `done/read/`.
+2. For each problem that needs a worker (onboarding with ONBOARDING.md, align, a fix): write `outbox/<project>.md`, one per project. Usage under 50: these are offered. From 50: they are only queued.
+3. List what only the user can do (commands the classifier blocks, decisions, things to test by hand).
+4. Write `handoff.md` (15 lines at most) and update `now.md`.
+5. Write the answer file, JSON: `{"offer": [{"project": "x", "prompt": "outbox/x.md", "why": "one line"}], "needs_you": ["..."], "summary": "one line"}`
+   (`offer` is empty when nothing is offered). Then stop and wait for the next message. Start no worker before the approval arrives.
+6. The next message is `Approved: start the offered workers.` or `Not approved (or no answer): queue them.`
+   Approved: run the normal loop (`work`, `wait`, review, merge, update, `close`) for each offered task, one per project, then rewrite `handoff.md` with the results and commit.
+   Not approved: mark them queued in `handoff.md` and `now.md` and commit. Then reply with one line, "wrap-up committed", and stop.
+After Done the next start of this conversation is fresh: its first message tells you to read `now.md`, `handoff.md` and any unread findings, and to tell the user in three lines where things stand.

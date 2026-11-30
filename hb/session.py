@@ -211,13 +211,15 @@ def claude_cmd(prompt_file=None, cont=False, add_dir=False):
     return f"{claude_base()} --continue{p}{tail} || {fresh}" if cont else fresh
 
 
-def manager_cmd(cont=False):
+def manager_cmd(cont=False, prompt=None):
     """The manager's Claude: the manager_model, never plan mode, never skip-permissions (the folder's settings deny edits under ~/projects), all of ~/projects readable.
     The role (manager/CLAUDE.md of the running hyperbeam, the installed copy) is read at every start with --append-system-prompt-file, so Merge + update changes it.
     cont: continue the last conversation in ~/manager, a fresh one if there is none."""
     role = shlex.quote(str(HERE / "manager" / "CLAUDE.md"))
     base = f"claude --model {cfg_get('manager_model')} --effort {cfg_get('claude_effort')} --append-system-prompt-file {role}"
     tail = f" --add-dir {shlex.quote(str(ROOT))}"
+    if prompt:                                                  # a first prompt goes before --add-dir, which takes a list
+        base += " " + shlex.quote(prompt)
     return f"{base} --continue{tail} || {base}{tail}" if cont else f"{base}{tail}"
 
 

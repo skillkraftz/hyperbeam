@@ -1,0 +1,249 @@
+# hyperbeam, part 'done': Done's findings file, the hand-off to the manager (paste, answer file, approval), and the fresh manager start after it
+# (decision 2026-11-30-done-hands-wrapup-to-manager). Runs in the namespace of the `hyperbeam` script: no imports of its own.
+DONE_BUSY_WAIT = 300        # seconds Done waits for a busy manager before it falls back
+DONE_ANSWER_WAIT = 600      # seconds Done waits for the manager's answer file / wrap-up reply
+DONE_APPROVE_WAIT = 90      # seconds the dialog waits; no answer counts as No
+DONE_POLL = 2
+DONE_NO_CLAUDE_WAIT = 90    # seconds without a running manager Claude after the paste before Done gives up
+FRESH_PROMPT = ("Fresh start after Done. Read now.md and handoff.md (and any unread findings in {dir}). "
+                "Tell the user in three lines where we left off and what waits on them.")
+
+
+def done_dir():
+    return DATA_DIR / "done"
+
+
+def fresh_marker():
+    return DATA_DIR / "manager-fresh"
+
+
+def done_project_findings(name, path):
+    """Plain sentences about one project besides the wrap-up check: setup, open PRs, a worker still open, stray worktrees. gh failing is silent."""
+    out = []
+    man = load_manifests().get(name)
+    if not man:
+        out.append("has no manifest, so hyperbeam does not know how it starts: it was never onboarded (send ONBOARDING.md)")
+    else:
+        if not onboarded_on(name, path):
+            out.append("was never onboarded (no onboarding date): send ONBOARDING.md")
+        if not (man.get("port") or man.get("service") or man.get("commands")):
+            out.append("its manifest has only a path (no port, services or commands)")
+        out += drift_notes(name, path)
+    slug = github_slug(path) if (Path(path) / ".git").exists() else None
+    if slug:
+        rc, text, _ = gh_run(slug, "pr", "list", "--author", "@me", "--state", "open", "--json", "number,title,headRefName", timeout=10)
+        try:
+            out += [f"open PR #{x['number']} \"{x['title']}\" (branch {x['headRefName']})" for x in (json.loads(text) if rc == 0 else [])]
+        except (ValueError, KeyError, TypeError):
+            pass
+    if session_exists(worker_sess(name)):
+        st, detail, _ = worker_state(name)
+        out.append(f"the worker session claude-{name} is still open (state: {st}{': ' + detail if detail else ''}); read its report, then close it")
+    wt, br, cur = [], {}, None
+    for l in git_out(path, "worktree", "list", "--porcelain").splitlines():
+        if l.startswith("worktree "):
+            cur = l[9:]
+            wt.append(cur)
+        elif l.startswith("branch ") and cur:
+            br[cur] = l[7:].replace("refs/heads/", "")
+    wt = wt[1:]
+    out += [f"stray worktree {w}" + (f" (branch {br[w]})" if w in br else "") for w in wt]
+    return out
+
+
+def done_usage():
+    rl = rate_limits() or {}
+    p = (rl.get("five_hour") or {}).get("used_percentage")
+    return round(p) if p is not None else None
+
+
+def write_done_findings(names, results):
+    """Write ~/.local/share/hyperbeam/done/<time>.md: every finding in plain sentences, the usage and the project list. -> (path, {name: [sentences]})."""
+    per = {}
+    for n in names:
+        r = next((x for x in results if x["name"] == n), None)
+        lines = []
+        if r and not wrapup_clean(r):
+            lines += [f"git: {g}" for g in r["git"]] + [f"steno file: {g}" for g in r["steno"]] + [f"secret-looking text: {s}" for s in r["secrets"][:12]]
+        try:
+            lines += done_project_findings(n, known_path(n))
+        except Exception as e:
+            lines.append(f"could not check setup, PRs and worktrees ({e})")
+        per[n] = lines
+    u = done_usage()
+    L = ["# Done was pressed", "", f"Time: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+         f"Usage: {u}% of the 5-hour window." if u is not None else "Usage: unknown (no rate-limits.json).",
+         f"Projects worked on: {', '.join(names)}.", ""]
+    for n in names:
+        L.append(f"## {n}")
+        L += [f"- {x}" for x in per[n]] if per[n] else ["- nothing found: clean."]
+        L.append("")
+    d = done_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / (time.strftime("%Y-%m-%d-%H%M%S") + ".md")
+    f.write_text("\n".join(L))
+    return f, per
+
+
+def manager_state():
+    """'none' (no Claude in the manager session), 'idle' (finished, waiting for a prompt), 'working', 'prompt' (a permission prompt or other question)."""
+    kind, reason = claude_state(MENU)
+    if not kind:
+        return "none"
+    if kind == "working":
+        return "working"
+    return "idle" if reason.startswith("finished") else "prompt"
+
+
+def manager_pane():
+    return find_claude_pane(MENU) if session_exists(MENU) else None
+
+
+def paste_to_manager(text):
+    """One bracketed paste and Enter into the manager's Claude (like `hyperbeam send`), and the state is 'working' until its hook says otherwise."""
+    pane = manager_pane()
+    if not pane:
+        raise RuntimeError("no manager session")
+    tmux("set-buffer", "-b", "hb-done", "--", text.strip())
+    tmux("paste-buffer", "-p", "-d", "-b", "hb-done", "-t", pane)
+    time.sleep(0.5)
+    tmux("send-keys", "-t", pane, "Enter")
+    pfile(MENU, "claude").write_text("working\n")
+
+
+def start_manager_fresh(prompt):
+    """No Claude runs in the manager session: start one, fresh, with `prompt` as its first prompt."""
+    pane = manager_pane()
+    if not pane:
+        raise RuntimeError("no manager session")
+    pfile(MENU, "claude").write_text("working\n")
+    send_line(pane, manager_cmd(cont=False, prompt=prompt))
+
+
+def read_answer(f):
+    try:
+        d = json.loads(Path(f).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    offer = [o for o in d.get("offer") or [] if isinstance(o, dict) and o.get("project")]
+    return {"offer": offer, "needs_you": [str(x) for x in d.get("needs_you") or []], "summary": str(d.get("summary") or "")}
+
+
+def done_handoff(findings_file, names, say, approve):
+    """Hand the findings to the manager and carry the approval back. say(text): a line for the sidebar. approve(text, offer) -> bool (the dialog).
+    -> dict(ok, approved, offered, fallback): ok = the manager finished its part (or is carrying on with approved work); fallback = why not."""
+    res = dict(ok=False, approved=False, offered=[], fallback="")
+    answer = Path(str(findings_file) + ".answer.json")
+    u = done_usage()
+    msg = (f"Done was pressed. Findings: {findings_file}. Usage: {u if u is not None else 'unknown'}%. "
+           f'Follow "When Done is pressed" in your role. Answer file: {answer}')
+    t0 = time.time()
+    if not session_exists(MENU):
+        res["fallback"] = "the manager session is not running"
+        return res
+    st = manager_state()
+    if st in ("working", "prompt"):
+        say("Done: the manager is busy, Done waits (up to 5 minutes)...")
+        while st in ("working", "prompt") and time.time() - t0 < DONE_BUSY_WAIT:
+            time.sleep(DONE_POLL)
+            st = manager_state()
+        if st in ("working", "prompt"):
+            res["fallback"] = "the manager stayed busy for 5 minutes"
+            return res
+    if st == "none":
+        say("Done: starting the manager fresh with the findings...")
+        start_manager_fresh(msg)
+    else:
+        say("Done: the findings go to the manager...")
+        paste_to_manager(msg)
+    t1 = time.time()
+    say("Done: waiting for the manager's answer (up to 10 minutes)...")
+    gone = 0
+    while not answer.exists():
+        time.sleep(DONE_POLL)
+        s = manager_state()
+        if time.time() - t1 > DONE_ANSWER_WAIT:
+            res["fallback"] = "the manager wrote no answer in 10 minutes"
+            return res
+        gone = gone + DONE_POLL if s == "none" else 0
+        if gone > DONE_NO_CLAUDE_WAIT:
+            res["fallback"] = "the manager's Claude is not running"
+            return res
+        if s == "idle" and time.time() - t1 > 5 and not answer.exists():
+            res["fallback"] = "the manager finished without writing the answer file"
+            return res
+    time.sleep(0.3)
+    ans = read_answer(answer)
+    if ans is None:
+        time.sleep(1)
+        ans = read_answer(answer)
+    if ans is None:
+        res["fallback"] = f"the answer file {answer} is not readable JSON"
+        return res
+    res["offered"] = [o["project"] for o in ans["offer"]]
+    lines = [ans["summary"] or "The manager has finished its part.", ""]
+    if ans["needs_you"]:
+        lines += ["Waits on you:"] + [f"- {x}" for x in ans["needs_you"]] + [""]
+    if ans["offer"]:
+        lines += [f"Start these {len(ans['offer'])} workers while you're away?"] + [f"- {o['project']}: {o.get('why', '')}" for o in ans["offer"]]
+    yes = approve("\n".join(lines).strip(), ans["offer"])                           # no offer: the same dialog with a single OK
+    ok = bool(ans["offer"]) and bool(yes)
+    res["approved"] = ok
+    st = manager_state()
+    if st in ("working", "prompt"):                                                 # still busy with its own answer: it must be idle before the paste
+        t2 = time.time()
+        while st in ("working", "prompt") and time.time() - t2 < 60:
+            time.sleep(DONE_POLL)
+            st = manager_state()
+    paste_to_manager("Approved: start the offered workers." if ok else "Not approved (or no answer): queue them.")
+    if ok:
+        res["ok"] = True                                                            # the manager carries on by itself
+        return res
+    t3 = time.time()
+    say("Done: waiting for the manager's \"wrap-up committed\"...")
+    while manager_state() != "idle":
+        time.sleep(DONE_POLL)
+        if time.time() - t3 > DONE_ANSWER_WAIT:
+            res["fallback"] = "the manager did not report the wrap-up in 10 minutes"
+            return res
+    res["ok"] = True
+    return res
+
+
+def manager_fresh_pending():
+    return fresh_marker().exists()
+
+
+def manager_fresh_prompt():
+    return FRESH_PROMPT.format(dir=done_dir())
+
+
+def manager_launch_cmd(cont=True):
+    """The command that starts the manager's Claude. With the marker a completed Done left: fresh, with the injected prompt (and the marker is removed)."""
+    if manager_fresh_pending():
+        fresh_marker().unlink(missing_ok=True)
+        return manager_cmd(cont=False, prompt=manager_fresh_prompt())
+    return manager_cmd(cont=cont)
+
+
+def manager_fresh_if_pending():
+    """The manager is opened or restarted with the marker there: if its Claude is idle (or none runs), end it and start a fresh one with the injected prompt.
+    Working or at a prompt: leave it alone, the marker stays. -> True if a fresh Claude was started."""
+    if not manager_fresh_pending() or not session_exists(MENU):
+        return False
+    pane = manager_pane()
+    if not pane:
+        return False
+    cmd = pane_command(pane)
+    if manager_state() in ("working", "prompt"):
+        return False
+    if cmd == "claude":
+        tmux("respawn-pane", "-k", "-t", pane, "-c", str(MANAGER_DIR), check=False)
+    elif cmd not in ("bash", "zsh", "fish", "sh"):
+        return False
+    fresh_marker().unlink(missing_ok=True)
+    pfile(MENU, "claude").write_text("working\n")
+    send_line(pane, f"export HB_CLAUDE_PANE={pane}; " + manager_cmd(cont=False, prompt=manager_fresh_prompt()))
+    return True

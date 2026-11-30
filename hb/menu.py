@@ -116,6 +116,39 @@ class Confirm(ModalScreen):
         self.dismiss(value)
 
 
+class TimedConfirm(Confirm):
+    """Yes/No (or a single OK) with a visible countdown; no answer when it runs out counts as No (Done's approval of the manager's workers)."""
+
+    def __init__(self, text, seconds, ok_only=False):
+        super().__init__(text)
+        self.left, self.ok_only = seconds, ok_only
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Static(self.text, markup=False)
+            yield Static("", id="count", markup=False)
+            with Vertical(id="cbtns"):
+                if self.ok_only:
+                    yield Button("OK (y)", id="yes")
+                else:
+                    yield Button("Yes (y)", id="yes")
+                    yield Button("No (n)", id="no")
+
+    def on_mount(self):
+        self.show_left()
+        self.set_interval(1, self.tick)
+
+    def show_left(self):
+        self.query_one("#count", Static).update(f"\n{'Closes' if self.ok_only else 'No answer counts as No'} in {self.left} s")
+
+    def tick(self):
+        self.left -= 1
+        if self.left <= 0:
+            self.dismiss(False)
+            return
+        self.show_left()
+
+
 class Choice(ModalScreen):
     """Several buttons; `options` is [(id, label, key)]. The last one is also Escape."""
     DEFAULT_CSS = """
@@ -680,6 +713,13 @@ class Menu(App):
     def save_layouts(self):
         self.run_worker(save_all, thread=True, group="save")
 
+    def ask_timed(self, text, seconds, ok_only=False):
+        """Like ask(), with a countdown; False when it runs out."""
+        done, box = threading.Event(), []
+        self.call_from_thread(self.push_screen, TimedConfirm(text, seconds, ok_only), lambda v: (box.append(bool(v)), done.set()))
+        done.wait()
+        return box[0]
+
     def choose(self, text, options, enter=None):
         """Like ask(): a modal with several buttons, from a worker thread; returns the chosen id."""
         done, box = threading.Event(), []
@@ -730,30 +770,52 @@ class Menu(App):
         self.run_worker(self._done, thread=True)
 
     def _done(self):
-        """Done for now: the wrap-up check on every project worked on since the menu started. All clean: offer to stop their sessions.
-        Otherwise say which are not clean and stop nothing."""
+        """Done for now: the wrap-up check and the setup/PR/worker/worktree findings of every project worked on since the menu started go to the manager
+        (done.py), which resolves what is its own, queues or offers workers and writes handoff.md. One dialog asks about the offered workers (90 s,
+        no answer = No). Then the sessions of clean projects without a worker are stopped, the record is cleared, the window closes. Anything
+        that goes wrong: say so, keep the findings file, stop only what is clean, still close the window."""
         try:
-            names = sorted(n for n in load_journal()["projects"] if n != MENU)       # the manager is not a project: its notes are committed by its own wrap-up
+            names = sorted(n for n in load_journal()["projects"] if n != MENU)       # the manager is not a project
             if not names:
                 return self.say_from_thread("Done for now: no project has been opened since the menu started.")
             results = [r for r in (check_project(n) for n in names) if r]
-            if any(not wrapup_clean(r) for r in results):
-                return self.say_from_thread("Done for now: not clean, nothing stopped: " + ", ".join(r["name"] for r in results if not wrapup_clean(r)) + ". Stop one to see why.")
-            all_running = [n for n in names if sanitize(n) != MENU and session_exists(sanitize(n))]
-            busy = {n: claude_state(n)[0] for n in all_running if claude_state(n)[0] in ("working", "waiting")}       # git-clean is not the same as finished
-            running = [n for n in all_running if n not in busy]
-            left = ", ".join(f"{n} (Claude {'is working' if k == 'working' else 'waits for you'})" for n, k in busy.items())
-            if busy and not running:
-                return self.say_from_thread(f"Done for now: all clean, but {left}. Nothing was stopped; the sidebar stays open.")
-            msg = f"All clean: {', '.join(names)}.\n\n" + (f"Stop these sessions? {', '.join(running)}" if running else "No session of them is running.") + (f"\n\nLeft running: {left}." if busy else "")
-            if running and not self.ask(msg):
-                return self.say_from_thread("Done for now: all clean, nothing stopped.")
-            for n in running:
+            f, _ = write_done_findings(names, results)
+            self.say_from_thread(f"Done for now: findings in {f}")
+            try:
+                res = done_handoff(f, names, self.say_from_thread,
+                                   lambda text, offer: self.ask_timed(text, DONE_APPROVE_WAIT, ok_only=not offer))
+            except Exception as e:
+                res = dict(ok=False, approved=False, offered=[], fallback=f"error: {e}")
+            if res["fallback"]:
+                self.say_from_thread(f"Done for now: the manager did not finish ({res['fallback']}). The findings stay in {f}.")
+            offered = set(res["offered"]) if res["approved"] else set()
+            clean = {r["name"] for r in results if wrapup_clean(r)} | {n for n in names if n not in {r["name"] for r in results}}
+            left = {}
+            for n in names:
+                if sanitize(n) == MENU or not session_exists(sanitize(n)):
+                    continue
+                if n not in clean:
+                    left[n] = "not clean"
+                elif n in offered:
+                    left[n] = "a worker was approved"
+                elif session_exists(worker_sess(n)):
+                    left[n] = "its worker is open"
+                elif claude_state(n)[0] in ("working", "waiting"):
+                    left[n] = "Claude " + ("is working" if claude_state(n)[0] == "working" else "waits for you")
+            stop = [n for n in names if sanitize(n) != MENU and session_exists(sanitize(n)) and n not in left]
+            for n in stop:
                 stop_project(n, load_manifests().get(n), self.say_from_thread)
-            if busy:
-                return self.say_from_thread(f"Done for now: stopped {', '.join(running)}; left running: {left}. The session record and the sidebar stay.")
-            journal_clear()
-            self.say_from_thread("Done for now: all clean" + (f"; stopped {', '.join(running)}" if running else "") + ". Session record cleared.")
+            if res["ok"]:
+                try:
+                    DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    fresh_marker().write_text(time.strftime("%Y-%m-%d %H:%M:%S\n"))
+                except OSError:
+                    pass
+            if left:
+                self.say_from_thread(f"Done for now: stopped {', '.join(stop) or 'nothing'}; left running: " + ", ".join(f"{n} ({w})" for n, w in left.items()) + ". The session record stays.")
+            else:
+                journal_clear()
+                self.say_from_thread("Done for now" + (f": stopped {', '.join(stop)}" if stop else "") + ". Session record cleared.")
             if os.environ.get("HB_SIDEBAR"):        # close the whole sidebar window (this menu is inside it: a detached helper does it)
                 subprocess.Popen([str(HERE / "hyperbeam"), "_close-sidebar"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)

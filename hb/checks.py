@@ -633,7 +633,9 @@ def open_project(name, path, man, ask, say):
     sess = sanitize(name)
     ensure_link(name, path)
     if sess == MENU:
-        return ensure_menu()
+        ensure_menu()
+        manager_fresh_if_pending()          # a completed Done left the marker: an idle manager starts fresh now
+        return
     if session_exists(sess):
         return
     lay = load_layout(name)
@@ -693,14 +695,14 @@ def ensure_menu():
         publish_claude_pane(MENU, claudes[0][0], plan)
         seen = set()
         for pid, _, cwd in claudes:
-            send_line(pid, manager_cmd(cont=cwd not in seen))
+            send_line(pid, manager_launch_cmd(cont=True) if not seen else manager_cmd(cont=cwd not in seen))
             seen.add(cwd)
         restart_programs(lay, plan)
     else:
         claude = new_pane(["new-session", "-d", "-s", MENU, "-n", "home", "-x", "200", "-y", "50", "-c", str(dev), *envargs])
         publish_claude_pane(MENU, claude)
         new_pane(["split-window", "-h", "-l", "40%", "-t", claude, "-c", str(dev)])
-        send_line(claude, f"export HB_CLAUDE_PANE={claude}; " + manager_cmd(cont=True))
+        send_line(claude, f"export HB_CLAUDE_PANE={claude}; " + manager_launch_cmd(cont=True))
         tmux("select-pane", "-t", claude)
     new_pane(["new-window", "-d", "-t", f"={MENU}:", "-n", "menu", "-c", str(HERE)], menu_cmd())
     tag_session(MENU)
