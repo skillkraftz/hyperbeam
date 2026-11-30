@@ -9,7 +9,7 @@ Two things share the name: **the tool** (the installed copy at `~/.local/lib/hyp
             └─ project row ── Open ─> session: saved layout, services in order, start check, Claude continues
                                          WORK: you + Claude on a branch -> PR (every test runs in the lab, the guard watches)
                                          Merge: every open PR, oldest first -> the project's `update` runs
-                                         Stop / Done: wrap-up check, then the sessions stop
+                                         Stop / Done: wrap-up check; Done hands the findings to the manager, then clean sessions stop
 ```
 
 ## The pieces
