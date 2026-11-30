@@ -1,1 +1,15 @@
+# multiroom: Snapcast multiroom audio for mocp. A CLI; the audio runs as systemd user units
+# (multiroom-snapserver, multiroom-sink, multiroom-snapclient on xps, a snapclient on plantlab).
+# systemd runs them, not hyperbeam, so there is no [[service]]. Never stop or restart them from here.
+# No `port`: snapserver listens on 1704/1705 (audio and JSON-RPC, no web page); its HTTP/web UI
+# (1780) is disabled in files/snapserver.conf.tpl, so there is nothing to open in a browser.
 path = "~/projects/multiroom"
+
+[commands]
+install = "multiroom install"   # only `uv tool install --editable`; restarts nothing
+update = "multiroom update"     # git pull --ff-only, then the same install; restarts nothing
+test = "uv run --group dev pytest"
+version = "multiroom version"
+help = "multiroom help"
+# `multiroom setup` and `multiroom remove` are not mapped to any verb: setup restarts the services
+# and the PipeWire sink; run them by hand. `multiroom status` is read-only and safe.
