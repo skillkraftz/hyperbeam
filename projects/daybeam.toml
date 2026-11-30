@@ -1,1 +1,10 @@
+# daybeam runs as the systemd user service daybeam.service (lights, schedule, web page on
+# 127.0.0.1:3110), started by systemd, NOT by hyperbeam: so a port but no [[service]].
+# install/update/restart come from daybeam's Makefile (they reinstall and restart the service).
 path = "~/projects/daybeam"
+port = 3110
+
+[commands]
+test = "uv run pytest -q"
+version = "uv run daybeam version"
+help = "uv run daybeam help"
