@@ -104,7 +104,7 @@ class DoneTest(unittest.TestCase):
         for k in ("WAYLAND_DISPLAY", "DISPLAY", "TMUX", "HB_WORKER", "HB_STATE"):
             os.environ.pop(k, None)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
-        names = ("DATA_DIR", "MANIFESTS", "MANAGER_DIR", "known_path", "pane_command", "DONE_POLL", "DONE_BUSY_WAIT", "DONE_ANSWER_WAIT", "DONE_NO_CLAUDE_WAIT", "SELF")
+        names = ("DATA_DIR", "MANIFESTS", "MANAGER_DIR", "known_path", "pane_command", "DONE_POLL", "DONE_BUSY_WAIT", "DONE_ANSWER_WAIT", "DONE_NO_CLAUDE_WAIT", "DONE_FRESH_WAIT", "SELF")
         old = {k: getattr(hb, k) for k in names}
         self.addCleanup(lambda: [setattr(hb, k, v) for k, v in old.items()])
         hb.SELF = f"uv run --quiet --script {hb.HERE / 'hyperbeam'}"
@@ -115,7 +115,7 @@ class DoneTest(unittest.TestCase):
         hb.known_path = lambda name: self.proj
         real_pc = hb.pane_command
         hb.pane_command = lambda pane: "claude" if real_pc(pane) in ("python3", "python") else real_pc(pane)    # the fake is a python script: tmux names it python3
-        hb.DONE_POLL, hb.DONE_BUSY_WAIT, hb.DONE_ANSWER_WAIT, hb.DONE_NO_CLAUDE_WAIT = 0.2, 1.5, 6, 3
+        hb.DONE_POLL, hb.DONE_BUSY_WAIT, hb.DONE_ANSWER_WAIT, hb.DONE_NO_CLAUDE_WAIT, hb.DONE_FRESH_WAIT = 0.2, 1.5, 6, 3, 2
         self.state = hb.project_dir(hb.MENU, hb.MANAGER_DIR)             # where ensure_menu points HB_STATE, so the hooks write here (not project_dir(MENU): known_path differs)
         self.state.mkdir(parents=True, exist_ok=True)
         os.environ["FAKE_UPS"] = hb.hook_command("working", prompt=True)
@@ -340,6 +340,39 @@ class DoneTest(unittest.TestCase):
         self.assertNotIn("--continue", argv)
         self.assertTrue(any(a.startswith("Done was pressed. Findings:") for a in argv))
         self.assertTrue(r["ok"], r)
+
+    def finish_after(self, yes, answer=ANSWER):
+        self.start_fake()
+        (self.out / "answer.json").write_text(json.dumps(answer))
+        r = self.handoff(yes)
+        self.assertTrue(r["ok"], r)
+        return hb.done_finish(r, self.said.append)
+
+    def test_done_not_approved_restarts_the_manager_fresh(self):
+        self.assertTrue(self.finish_after(False))
+        self.until(lambda: any(t.startswith("Fresh start after Done.") for t in self.turns()))
+        self.assertFalse(hb.fresh_marker().exists())
+
+    def test_done_with_no_offer_restarts_the_manager_fresh(self):
+        self.assertTrue(self.finish_after(True, {"offer": [], "needs_you": [], "summary": "fine"}))
+        self.until(lambda: any(t.startswith("Fresh start after Done.") for t in self.turns()))
+        self.assertFalse(hb.fresh_marker().exists())
+
+    def test_done_approved_keeps_the_marker_and_does_not_restart(self):
+        self.assertFalse(self.finish_after(True))
+        self.assertTrue(hb.fresh_marker().exists())
+        self.assertEqual(self.said[-1], "manager: restarts fresh when you next open it after its work")
+        self.assertFalse(any(t.startswith("Fresh start") for t in self.turns()))
+
+    def test_done_text_in_the_box_keeps_the_marker_and_says_why(self):
+        self.start_fake()
+        (self.out / "answer.json").write_text(json.dumps(ANSWER))
+        r = self.handoff(False)
+        self.type_into_box("half typed")
+        self.assertFalse(hb.done_finish(r, self.said.append))
+        self.assertTrue(hb.fresh_marker().exists())
+        self.assertTrue(any("text in its input box" in x for x in self.said))
+        self.assertEqual(hb.input_box_text(self.pane), "half typed")
 
     def test_marker_starts_the_manager_fresh_when_idle(self):
         self.start_fake()
