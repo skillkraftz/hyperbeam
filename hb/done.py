@@ -86,6 +86,7 @@ def write_done_findings(names, results):
 
 
 PANE_SHELLS = ("bash", "zsh", "sh", "fish")
+DONE_FRESH_WAIT = 30        # seconds Done waits for the manager to be idle with an empty box before the fresh start
 DONE_EXIT_WAIT = 20         # seconds the idle manager Claude gets to end after /exit
 
 
@@ -348,3 +349,30 @@ def manager_fresh_if_pending(say=None):
     fresh_marker().unlink(missing_ok=True)
     claude_file(MENU).write_text("working\n")
     return True
+
+
+def done_finish(res, say):
+    """After done_handoff: a completed hand-off leaves the marker. Nothing approved: the manager is restarted fresh now (waits up to DONE_FRESH_WAIT for it
+    to be idle with an empty box; the guards of manager_fresh_if_pending stay, and say tells why when it does not). Approved work: the manager carries on and
+    the marker waits for the next open. Fallback (not ok): nothing. -> True if a fresh Claude was started."""
+    if not res.get("ok"):
+        return False
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        fresh_marker().write_text(time.strftime("%Y-%m-%d %H:%M:%S\n"))
+    except OSError:
+        return False
+    if res.get("approved"):
+        say("manager: restarts fresh when you next open it after its work")
+        return False
+    end = time.time() + DONE_FRESH_WAIT
+    while time.time() < end:
+        st = manager_state()
+        pane = manager_pane()
+        if st == "none" or (st == "idle" and pane and input_box_text(pane) == ""):
+            break
+        time.sleep(DONE_POLL)
+    started = manager_fresh_if_pending(say)
+    if started:
+        say("manager: restarted fresh")
+    return started

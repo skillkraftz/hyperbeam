@@ -805,17 +805,12 @@ class Menu(App):
             stop = [n for n in names if sanitize(n) != MENU and session_exists(sanitize(n)) and n not in left]
             for n in stop:
                 stop_project(n, load_manifests().get(n), self.say_from_thread)
-            if res["ok"]:
-                try:
-                    DATA_DIR.mkdir(parents=True, exist_ok=True)
-                    fresh_marker().write_text(time.strftime("%Y-%m-%d %H:%M:%S\n"))
-                except OSError:
-                    pass
             if left:
                 self.say_from_thread(f"Done for now: stopped {', '.join(stop) or 'nothing'}; left running: " + ", ".join(f"{n} ({w})" for n, w in left.items()) + ". The session record stays.")
             else:
                 journal_clear()
                 self.say_from_thread("Done for now" + (f": stopped {', '.join(stop)}" if stop else "") + ". Session record cleared.")
+            done_finish(res, self.say_from_thread)      # before the window closes; the result is the last line
             if os.environ.get("HB_SIDEBAR"):        # close the whole sidebar window (this menu is inside it: a detached helper does it)
                 subprocess.Popen([str(HERE / "hyperbeam"), "_close-sidebar"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)
