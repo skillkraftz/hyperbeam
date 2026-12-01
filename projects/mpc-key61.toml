@@ -1,1 +1,11 @@
+# mpc-key61 is a local-only CLI (`mpc-key61`, no git remote) that writes MPC projects: nothing to serve, no port, no services.
+# Runs from this checkout (uv tool install --editable .), so nothing needs to keep running.
 path = "~/projects/mpc-key61"
+
+[commands]
+install = 'uv tool install --editable . --force'
+# no remote: the built-in `mpc-key61 update` would run `git pull --ff-only` and fail; work is fast-forwarded into local main by hand
+update = 'uv tool install --editable . --force'
+test = "uv run pytest -q"
+version = "uv run mpc-key61 version"
+help = "uv run mpc-key61 help"
