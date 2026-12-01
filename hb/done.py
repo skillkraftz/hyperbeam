@@ -85,22 +85,88 @@ def write_done_findings(names, results):
     return f, per
 
 
+PANE_SHELLS = ("bash", "zsh", "sh", "fish")
+DONE_EXIT_WAIT = 20         # seconds the idle manager Claude gets to end after /exit
+
+
+def claude_in_pane(pane):
+    """True if Claude runs in the pane: its foreground command is `claude`, or a `claude` process hangs under the pane's pid."""
+    if pane_command(pane) == "claude":
+        return True
+    pid = tmux("display-message", "-p", "-t", pane, "#{pane_pid}", check=False).stdout.strip()
+    if not pid.isdigit():
+        return False
+    kids, comm = {}, {}
+    for l in run("ps", "-e", "-o", "pid=,ppid=,comm=").splitlines():
+        f = l.split(None, 2)
+        if len(f) == 3 and f[0].isdigit() and f[1].isdigit():
+            kids.setdefault(f[1], []).append(f[0])
+            comm[f[0]] = f[2].strip()
+    todo = [pid]
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if comm.get(k) == "claude":
+                return True
+            todo.append(k)
+    return False
+
+
 def manager_state():
-    """'none' (no Claude in the manager session), 'idle' (finished, waiting for a prompt), 'working', 'prompt' (a permission prompt or other question)."""
-    kind, reason = claude_state(MENU)
-    if not kind:
+    """'none' (no Claude in the manager's pane), 'working', 'prompt' (a permission prompt or other question), else 'idle'. Whether a Claude is there is decided
+    from the pane; the hooks' state file only says what it does, and a missing or unknown state with a live Claude counts as idle."""
+    pane = manager_pane() if session_exists(MENU) else None
+    if not pane or not claude_in_pane(pane):
         return "none"
+    kind, reason = claude_state(MENU)
     if kind == "working":
         return "working"
-    return "idle" if reason.startswith("finished") else "prompt"
+    if kind == "waiting" and not reason.startswith("finished"):
+        return "prompt"
+    return "idle"
 
 
 def manager_pane():
     return find_claude_pane(MENU) if session_exists(MENU) else None
 
 
+def input_box_text(pane):
+    """-> parse_input_box of the pane's screen."""
+    return parse_input_box(tmux("capture-pane", "-p", "-e", "-t", pane, check=False).stdout)
+
+
+def parse_input_box(screen):
+    """What is typed into Claude's input box in the pane ('' = empty), None if no input box is on screen. The box is the last line starting with the prompt
+    char after a rule line; Claude shows a prompt suggestion there in dim (SGR 2) text, which is not typing and is dropped."""
+    lines = screen.split("\n")
+    plain = lambda t: re.sub(r"\x1b\[[0-9;]*m", "", t)
+    idx = [i for i, l in enumerate(lines) if plain(l).startswith(("\u276f", ">"))]
+    if not idx:
+        return None
+    out = []
+    for l in lines[idx[-1]:]:
+        if out and plain(l).lstrip().startswith("\u2500"):                    # the rule under the box
+            break
+        l = re.sub(r"\x1b\[2m.*?(\x1b\[(0|22)m|$)", "", l)                    # dim = placeholder / suggestion
+        out.append(plain(l))
+        if len(out) > 12:
+            break
+    return re.sub(r"^[\u276f>]", "", "\n".join(out)).replace("\xa0", " ").strip()
+
+
+def wait_input_empty(pane, say, limit):
+    """Poll every DONE_POLL seconds until Claude's input box in the pane is empty (the user is not typing). False after `limit` seconds. Never pastes itself."""
+    t0 = time.time()
+    while input_box_text(pane) != "":
+        say("Done: waiting for you to finish typing in the manager (send or clear it)")
+        if time.time() - t0 > limit:
+            return False
+        time.sleep(DONE_POLL)
+    return True
+
+
 def paste_to_manager(text):
-    """One bracketed paste and Enter into the manager's Claude (like `hyperbeam send`), and the state is 'working' until its hook says otherwise."""
+    """One bracketed paste and Enter into the manager's Claude (like `hyperbeam send`), and the state is 'working' until its hook says otherwise.
+    Callers wait for an empty input box first (wait_input_empty)."""
     pane = manager_pane()
     if not pane:
         raise RuntimeError("no manager session")
@@ -108,16 +174,24 @@ def paste_to_manager(text):
     tmux("paste-buffer", "-p", "-d", "-b", "hb-done", "-t", pane)
     time.sleep(0.5)
     tmux("send-keys", "-t", pane, "Enter")
-    pfile(MENU, "claude").write_text("working\n")
+    claude_file(MENU).write_text("working\n")
+
+
+def send_shell_line(pane, text):
+    """send_line, but only into a pane whose foreground command is a shell: text typed into Claude (or any program) arrives as its input."""
+    cmd = pane_command(pane)
+    if cmd not in PANE_SHELLS:
+        raise RuntimeError(f"the manager pane runs {cmd or 'something'}, not a shell: nothing was typed into it")
+    send_line(pane, text)
 
 
 def start_manager_fresh(prompt):
-    """No Claude runs in the manager session: start one, fresh, with `prompt` as its first prompt."""
+    """No Claude runs in the manager session: start one, fresh, with `prompt` as its first prompt (typed into a shell only)."""
     pane = manager_pane()
     if not pane:
         raise RuntimeError("no manager session")
-    pfile(MENU, "claude").write_text("working\n")
-    send_line(pane, manager_cmd(cont=False, prompt=prompt))
+    send_shell_line(pane, manager_cmd(cont=False, prompt=prompt))
+    claude_file(MENU).write_text("working\n")
 
 
 def read_answer(f):
@@ -154,8 +228,15 @@ def done_handoff(findings_file, names, say, approve):
             return res
     if st == "none":
         say("Done: starting the manager fresh with the findings...")
-        start_manager_fresh(msg)
+        try:
+            start_manager_fresh(msg)
+        except RuntimeError as e:
+            res["fallback"] = str(e)
+            return res
     else:
+        if not wait_input_empty(manager_pane(), say, DONE_BUSY_WAIT):
+            res["fallback"] = "you were still typing in the manager after 5 minutes"
+            return res
         say("Done: the findings go to the manager...")
         paste_to_manager(msg)
     t1 = time.time()
@@ -197,9 +278,14 @@ def done_handoff(findings_file, names, say, approve):
         while st in ("working", "prompt") and time.time() - t2 < 60:
             time.sleep(DONE_POLL)
             st = manager_state()
+    if not wait_input_empty(manager_pane(), say, DONE_BUSY_WAIT):
+        res["approved"] = False
+        res["fallback"] = "you were typing in the manager, so the " + ("approval" if ok else "answer") + " was not sent"
+        return res
     paste_to_manager("Approved: start the offered workers." if ok else "Not approved (or no answer): queue them.")
     if ok:
-        res["ok"] = True                                                            # the manager carries on by itself
+        say("Approved: the manager runs the workers now; you can walk away")
+        res["ok"] = True                                                            # the manager carries on by itself: no waiting
         return res
     t3 = time.time()
     say("Done: waiting for the manager's \"wrap-up committed\"...")
@@ -228,22 +314,37 @@ def manager_launch_cmd(cont=True):
     return manager_cmd(cont=cont)
 
 
-def manager_fresh_if_pending():
-    """The manager is opened or restarted with the marker there: if its Claude is idle (or none runs), end it and start a fresh one with the injected prompt.
-    Working or at a prompt: leave it alone, the marker stays. -> True if a fresh Claude was started."""
+def manager_fresh_if_pending(say=None):
+    """The manager is opened or restarted with the marker there: if its Claude is idle with an empty input box (or none runs), end it with /exit (what Claude
+    Code supports; no kill) and start a fresh one with the injected prompt. Working, at a prompt, text in the input box, or not ended in time: leave it alone,
+    the marker stays and `say` tells why. -> True if a fresh Claude was started."""
+    say = say or (lambda t: None)
     if not manager_fresh_pending() or not session_exists(MENU):
         return False
     pane = manager_pane()
     if not pane:
         return False
-    cmd = pane_command(pane)
-    if manager_state() in ("working", "prompt"):
+    st = manager_state()
+    if st in ("working", "prompt"):
+        say("manager: fresh start waits, the manager is busy")
         return False
-    if cmd == "claude":
-        tmux("respawn-pane", "-k", "-t", pane, "-c", str(MANAGER_DIR), check=False)
-    elif cmd not in ("bash", "zsh", "fish", "sh"):
+    if st == "idle":
+        if input_box_text(pane) != "":
+            say("manager: fresh start waits, there is text in its input box (send or clear it)")
+            return False
+        send_line(pane, "/exit")
+        t0 = time.time()
+        while claude_in_pane(pane) and time.time() - t0 < DONE_EXIT_WAIT:
+            time.sleep(0.3)
+        pane = manager_pane()
+        if not pane or claude_in_pane(pane):
+            say("manager: Claude did not end after /exit, the fresh start stays pending")
+            return False
+    try:
+        send_shell_line(pane, f"export HB_CLAUDE_PANE={pane}; " + manager_cmd(cont=False, prompt=manager_fresh_prompt()))
+    except RuntimeError as e:
+        say(f"manager: {e}")
         return False
     fresh_marker().unlink(missing_ok=True)
-    pfile(MENU, "claude").write_text("working\n")
-    send_line(pane, f"export HB_CLAUDE_PANE={pane}; " + manager_cmd(cont=False, prompt=manager_fresh_prompt()))
+    claude_file(MENU).write_text("working\n")
     return True

@@ -284,6 +284,12 @@ def pfile(name, kind):
     return project_dir(name) / kind
 
 
+def claude_file(name):
+    """The hooks' state file of a project's Claude. The manager's hooks write to project_dir(MENU, MANAGER_DIR) (HB_STATE set by ensure_menu), which is not
+    pfile(MENU, ...): known_path('manager') is ~/projects/manager, a different folder, hence a different hash (found on the first real Done)."""
+    return (project_dir(name, MANAGER_DIR) if name == MENU else project_dir(name)) / "claude"
+
+
 def write_status(name, findings, notes=()):
     """findings = the red ones (merge/rebase with conflicts, secrets in commits); notes = the quiet git state (uncommitted, unpushed, ...)."""
     pfile(name, "status.json").write_text(json.dumps({"v": 2, "findings": list(findings), "notes": list(notes), "time": time.time()}))

@@ -110,7 +110,7 @@ def recheck(name, path):
 def claude_state(name):
     """('waiting', reason) / ('working', '') from the hooks' state file; ('', '') if none or if no Claude runs in the session any more."""
     try:
-        txt = pfile(name, "claude").read_text().strip()
+        txt = claude_file(name).read_text().strip()
     except OSError:
         return "", ""
     pane = find_claude_pane(sanitize(name))
@@ -634,7 +634,7 @@ def open_project(name, path, man, ask, say):
     ensure_link(name, path)
     if sess == MENU:
         ensure_menu()
-        manager_fresh_if_pending()          # a completed Done left the marker: an idle manager starts fresh now
+        manager_fresh_if_pending(say)      # a completed Done left the marker: an idle manager starts fresh now
         return
     if session_exists(sess):
         return

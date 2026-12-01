@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -39,15 +40,46 @@ if first:
 else:
     hook(os.environ["FAKE_STOP"])
 sys.stdout.write("\x1b[?2004h")
-sys.stdout.flush()
+RULE = "\x1b[38;5;244m" + "\u2500" * 30 + "\x1b[39m"
+typed = ""
+
+def draw(first=False):
+    # like Claude's box: rule, prompt line (a dim suggestion while empty), rule; typing shows after the prompt
+    body = typed if typed else "\x1b[2msuggestion\x1b[0m"
+    sys.stdout.write(("\r\n" + RULE + "\r\n" if first else "") + "\r\x1b[2K\u276f\xa0" + body)
+    sys.stdout.flush()
+
+draw(True)
 tty.setraw(0)
 buf = b""
 while True:
     buf += os.read(0, 65536)
-    if b"\x1b[200~" in buf and b"\x1b[201~" in buf and buf.endswith(b"\r"):
-        _, rest = buf.split(b"\x1b[200~", 1)
-        turn(rest.split(b"\x1b[201~", 1)[0].decode())
-        buf = b""
+    while buf:
+        if buf.startswith(b"\x1b[200~"):
+            if b"\x1b[201~" not in buf:
+                break
+            text, buf = buf[6:].split(b"\x1b[201~", 1)
+            pasted = text.decode()
+            typed = typed + "[Pasted]" if typed else "[Pasted]"
+            draw()
+        elif buf[:1] == b"\r":
+            buf = buf[1:]
+            if typed == "/exit":
+                sys.exit(0)
+            send, typed = (pasted if typed == "[Pasted]" else typed), ""
+            sys.stdout.write("\r\n")
+            if send != "":
+                turn(send)
+            draw(True)
+        elif buf[:1] == b"\x15":
+            buf, typed = buf[1:], ""
+            draw()
+        elif buf[:1] == b"\x1b":
+            buf = buf[1:]
+        else:
+            typed += buf[:1].decode("latin-1") if buf[0] < 128 else ""
+            buf = buf[1:]
+            draw()
 '''
 ANSWER = {"offer": [{"project": "proj", "prompt": "outbox/proj.md", "why": "onboard it"}], "needs_you": ["run the update by hand"], "summary": "one thing to onboard"}
 
@@ -81,9 +113,10 @@ class DoneTest(unittest.TestCase):
         hb.MANIFESTS.mkdir()
         hb.MANAGER_DIR = self.mgr
         hb.known_path = lambda name: self.proj
-        hb.pane_command = lambda pane: "claude"                     # the fake is a python script: tmux names it python3
+        real_pc = hb.pane_command
+        hb.pane_command = lambda pane: "claude" if real_pc(pane) in ("python3", "python") else real_pc(pane)    # the fake is a python script: tmux names it python3
         hb.DONE_POLL, hb.DONE_BUSY_WAIT, hb.DONE_ANSWER_WAIT, hb.DONE_NO_CLAUDE_WAIT = 0.2, 1.5, 6, 3
-        self.state = hb.project_dir(hb.MENU)
+        self.state = hb.project_dir(hb.MENU, hb.MANAGER_DIR)             # where ensure_menu points HB_STATE, so the hooks write here (not project_dir(MENU): known_path differs)
         self.state.mkdir(parents=True, exist_ok=True)
         os.environ["FAKE_UPS"] = hb.hook_command("working", prompt=True)
         os.environ["FAKE_STOP"] = hb.hook_command("waiting finished responding", stop=True)
@@ -117,6 +150,117 @@ class DoneTest(unittest.TestCase):
 
     def turns(self):
         return sorted(p.read_text() for p in self.out.glob("turn-*.txt"))
+
+    def type_into_box(self, text):
+        hb.tmux("send-keys", "-t", self.pane, "-l", text)
+        self.until(lambda: hb.input_box_text(self.pane) == text)
+
+    def clear_box(self):
+        hb.tmux("send-keys", "-t", self.pane, "C-u")
+        self.until(lambda: hb.input_box_text(self.pane) == "")
+
+    def test_input_box_fixtures_from_the_real_pane(self):
+        fx = Path(__file__).parent / "fixtures"
+        self.assertEqual(hb.parse_input_box((fx / "manager-pane-idle-suggestion.txt").read_text()), "")      # the dim suggestion is not typing
+        self.assertEqual(hb.parse_input_box((fx / "manager-pane-idle-typed.txt").read_text()), "half a sentence to the manager")
+        self.assertEqual(hb.parse_input_box((fx / "manager-pane-working.txt").read_text()), "")
+        self.assertIsNone(hb.parse_input_box("just a shell\n$ ls\n"))
+
+    def test_idle_manager_with_the_real_finished_state_gets_a_paste_never_a_claude_line(self):
+        self.start_fake()
+        self.assertEqual((self.state / "claude").read_text().strip(), "waiting finished responding")      # what the Stop hook writes
+        (self.out / "answer.json").write_text(json.dumps(ANSWER))
+        self.assertEqual(hb.manager_state(), "idle")
+        (self.state / "claude").unlink()                                                                  # a missing state file with a live Claude is idle too
+        self.assertEqual(hb.manager_state(), "idle")
+        r = self.handoff(True)
+        self.assertTrue(r["ok"] and r["approved"], r)
+        self.assertTrue((self.out / "turn-1.txt").read_text().startswith("Done was pressed."))
+        self.assertFalse(any("claude --model" in t for t in self.turns()))
+        self.until(lambda: (self.out / "turn-2.txt").exists())
+        self.assertFalse(any("claude --model" in t for t in self.turns()))
+
+    def test_text_in_the_input_box_means_no_paste_until_it_is_empty(self):
+        self.start_fake()
+        (self.out / "answer.json").write_text(json.dumps(ANSWER))
+        self.type_into_box("half typed")
+        hb.DONE_BUSY_WAIT = 30
+        res = []
+        t = threading.Thread(target=lambda: res.append(self.handoff(True)))
+        t.start()
+        time.sleep(1.5)
+        self.assertEqual(self.turns(), [])
+        self.assertTrue(any("waiting for you to finish typing in the manager (send or clear it)" in x for x in self.said))
+        self.assertEqual(hb.input_box_text(self.pane), "half typed")                                       # the user's text is untouched
+        self.clear_box()
+        t.join(30)
+        self.assertTrue(res and res[0]["ok"], res)
+        self.assertTrue((self.out / "turn-1.txt").read_text().startswith("Done was pressed."))
+
+    def test_typing_that_never_stops_falls_back_without_pasting(self):
+        self.start_fake()
+        self.type_into_box("still typing")
+        r = self.handoff(True)
+        self.assertIn("typing", r["fallback"])
+        self.assertEqual(self.turns(), [])
+
+    def test_the_approval_waits_for_typing_too(self):
+        self.start_fake()
+        (self.out / "answer.json").write_text(json.dumps(ANSWER))
+        hb.DONE_BUSY_WAIT = 30
+
+        def approve(text, offer):
+            self.type_into_box("my own words")
+            threading.Timer(1.0, lambda: hb.tmux("send-keys", "-t", self.pane, "C-u")).start()
+            return True
+        r = hb.done_handoff(self.findings(), ["proj"], self.said.append, approve)
+        self.assertTrue(r["ok"] and r["approved"], r)
+        self.until(lambda: (self.out / "turn-2.txt").exists())
+        self.assertEqual((self.out / "turn-2.txt").read_text(), "Approved: start the offered workers.")      # one clean message, not mixed with the typing
+
+    def test_approved_does_not_wait_for_the_wrapup(self):
+        self.start_fake()
+        (self.out / "answer.json").write_text(json.dumps(ANSWER))
+        t0 = time.time()
+        r = self.handoff(True)
+        self.assertTrue(r["ok"] and r["approved"], r)
+        self.assertEqual(self.said[-1], "Approved: the manager runs the workers now; you can walk away")
+        self.assertFalse(any("wrap-up committed" in x for x in self.said))
+        self.assertLess(time.time() - t0, 10)
+
+    def test_fresh_start_through_an_idle_claude_exits_it_then_starts_fresh(self):
+        self.start_fake()
+        hb.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        hb.fresh_marker().write_text("x")
+        self.assertTrue(hb.manager_fresh_if_pending(self.said.append))
+        self.until(lambda: (self.out / "turn-1.txt").exists())
+        self.assertTrue((self.out / "turn-1.txt").read_text().startswith("Fresh start after Done."))
+        self.assertFalse(hb.fresh_marker().exists())
+        self.assertEqual(len(self.turns()), 1)                                                              # the old Claude was ended, not given the command as input
+        self.assertNotIn("--continue", json.loads((self.out / "argv.json").read_text())[:-2])
+
+    def test_fresh_start_waits_while_the_input_box_has_text(self):
+        self.start_fake()
+        hb.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        hb.fresh_marker().write_text("x")
+        self.type_into_box("not sent yet")
+        self.assertFalse(hb.manager_fresh_if_pending(self.said.append))
+        self.assertTrue(hb.fresh_marker().exists())
+        self.assertTrue(any("text in its input box" in x for x in self.said))
+        self.assertEqual(hb.input_box_text(self.pane), "not sent yet")
+        self.assertEqual(self.turns(), [])
+        self.clear_box()
+        self.assertTrue(hb.manager_fresh_if_pending(self.said.append))
+
+    def test_nothing_is_typed_into_a_pane_that_is_not_a_shell(self):
+        self.start_fake()
+        with self.assertRaises(RuntimeError):
+            hb.start_manager_fresh("anything")
+        with self.assertRaises(RuntimeError):
+            hb.send_shell_line(self.pane, "claude --model opus x")
+        time.sleep(0.5)
+        self.assertEqual(self.turns(), [])
+        self.assertEqual(hb.input_box_text(self.pane), "")
 
     def test_findings_file(self):
         (hb.DATA_DIR / "rate-limits.json").write_text(json.dumps({"at": time.time(), "five_hour": {"used_percentage": 42, "resets_at": time.time() + 999}}))
@@ -190,7 +334,6 @@ class DoneTest(unittest.TestCase):
 
     def test_no_manager_claude_starts_one_fresh_with_the_message(self):
         (self.out / "answer.json").write_text(json.dumps(ANSWER))
-        hb.pane_command = lambda pane: "bash"                                        # the pane is a plain shell: no Claude runs
         self.assertEqual(hb.manager_state(), "none")
         r = self.handoff(True)
         argv = json.loads((self.out / "argv.json").read_text())
