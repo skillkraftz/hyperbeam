@@ -5,7 +5,7 @@ DONE_ANSWER_WAIT = 600      # seconds Done waits for the manager's answer file /
 DONE_APPROVE_WAIT = 90      # seconds the dialog waits; no answer counts as No
 DONE_POLL = 2
 DONE_NO_CLAUDE_WAIT = 90    # seconds without a running manager Claude after the paste before Done gives up
-FRESH_PROMPT = ("Fresh start after Done. Read now.md and handoff.md (and any unread findings in {dir}). "
+FRESH_PROMPT = ("Fresh start after Done. Read now.md and handoff.md (and any unread findings in {dir}), and skim profile/andy.md. "
                 "Tell the user in three lines where we left off and what waits on them.")
 
 
