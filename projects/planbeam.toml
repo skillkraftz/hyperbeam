@@ -1,1 +1,12 @@
+# planbeam = Vikunja in docker compose (docker-compose.yml in the project; db and files in ./data).
+# The container has restart: unless-stopped, so Docker also brings it back after a reboot;
+# the service below just attaches to it (foreground logs) and `stop` stops it.
+# Publishes 0.0.0.0:3130, so the phone reaches it over Tailscale. Needs ~/projects/planbeam/.env (see PRIVATE.md).
 path = "~/projects/planbeam"
+port = 3130
+
+[[service]]
+name = "vikunja"
+cmd = "docker compose up"
+ready_port = 3130
+stop = "docker compose stop"
