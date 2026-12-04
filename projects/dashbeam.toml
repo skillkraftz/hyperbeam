@@ -1,1 +1,4 @@
+# dashbeam: the phone page, run by the systemd user service dashbeam.service on 127.0.0.1:3140
+# (systemd starts it, not hyperbeam). install/update/restart come from the Makefile.
 path = "~/projects/dashbeam"
+port = 3140
