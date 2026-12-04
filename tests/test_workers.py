@@ -78,6 +78,18 @@ class Workers(unittest.TestCase):
         self.assertIn("already has a worker", str(e.exception))
         self.assertEqual(self.calls, [])                    # nothing was started
 
+    def test_model_option_reaches_the_claude_command(self):
+        self.assertIn("--model opus ", hb.claude_base(model="opus"))
+        self.assertIn(f"--model {hb.cfg_get('claude_model')} ", hb.claude_base())
+        sent = []
+        with mock.patch.object(hb, "send_line", lambda pane, line: sent.append(line)), mock.patch.object(hb, "session_exists", lambda s: s == "proj"), \
+                mock.patch.object(hb, "project_exists", lambda n: True), mock.patch.object(hb, "known_path", lambda n: self.tmp), \
+                mock.patch.object(hb, "start_check", lambda n, p: ([], [])), mock.patch.object(hb, "trust_folder", lambda p: None), \
+                mock.patch.object(hb, "new_pane", lambda a: "%9"), mock.patch.object(hb, "project_envargs", lambda *a: []), \
+                mock.patch.object(hb, "git_out", lambda *a: ""), mock.patch.object(hb, "git_refs", lambda *a: {}):
+            hb.cmd_work(types.SimpleNamespace(name="proj", prompt_file=str(self.prompt), model="opus"))
+        self.assertIn("claude --model opus ", sent[0])
+
     def test_close_ends_only_the_worker_session(self):
         self.sessions.add("claude-proj")
         hb.cmd_close(types.SimpleNamespace(name="proj"))

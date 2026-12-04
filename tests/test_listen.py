@@ -1,5 +1,6 @@
 """hyperbeam listen: memos.md items, planbeam comments (a fake Vikunja), the message, delivery only into an idle pane with an empty box (an isolated tmux
 server with a cat pane that draws Claude's box), delivered items remembered. Runs in the lab: `hyperbeam hyperbeam test`."""
+import json
 import os
 import subprocess
 import tempfile
@@ -42,7 +43,7 @@ class Listen(unittest.TestCase):
         self.memos = self.d / "memos.md"
         self.memos.write_text(MEMOS)
         (self.d / "pb.toml").write_text('url = "http://x"\ntoken = "t"\n')
-        self.env = mock.patch.dict(os.environ, {"PLANBEAM_CONFIG": str(self.d / "pb.toml")})
+        self.env = mock.patch.dict(os.environ, {"PLANBEAM_CONFIG": str(self.d / "pb.toml"), "HOME": str(self.d)})
         self.env.start()
         self.dd = mock.patch.object(hb, "DATA_DIR", self.d / "data")
         self.dd.start()
@@ -120,13 +121,67 @@ class Listen(unittest.TestCase):
     def test_listen_pane_second_claude(self):
         rows = "%1\tclaude\thome\t0\t\n%2\tclaude\thome\t1\t\n%3\tbash\thome\t2\t\n"
         fake = lambda *a, check=True: types_ns(stdout=rows)
-        with mock.patch.object(hb, "tmux", fake), mock.patch.object(hb, "manager_pane", return_value="%1"), mock.patch.object(hb, "load_cfg", return_value={}):
+        with mock.patch.object(hb, "tmux", fake), mock.patch.object(hb, "manager_pane", return_value="%1"), mock.patch.object(hb, "load_cfg", return_value={"listen_target": "second"}):
             self.assertEqual(hb.listen_pane(), "%2")
         with mock.patch.object(hb, "tmux", fake), mock.patch.object(hb, "load_cfg", return_value={"listen_pane": "%3"}):
             self.assertEqual(hb.listen_pane(), "%3")
         tagged = rows.replace("%3\tbash\thome\t2\t", "%3\tbash\thome\t2\t1")
         with mock.patch.object(hb, "tmux", lambda *a, check=True: types_ns(stdout=tagged)), mock.patch.object(hb, "load_cfg", return_value={}):
             self.assertEqual(hb.listen_pane(), "%3")
+
+
+QUEUE = "\n".join(json.dumps(r) for r in [
+    {"id": "q1", "status": "new", "source": "card_reply", "ref": "card:c-1204-1342-a", "title": "Plumber", "text": "go"},
+    {"id": "q2", "status": "new", "source": "voice", "text": "buy milk"},
+    {"id": "q3", "status": "new", "source": "comment", "ref": "task:34", "title": "Taxes", "text": "later"},
+    {"id": "q4", "status": "new", "source": "memo", "text": "old"},
+    {"id": "q4", "status": "done"},
+]) + "\nnot json\n"
+
+
+class Queue(Listen):
+    test_parse_and_comments = test_message_and_dry_run = test_first_run_seeds_comments = test_delivery_only_when_ready = test_listen_pane_second_claude = None
+
+    def setUp(self):
+        super().setUp()
+        self.q = self.d / "queue.jsonl"
+        self.q.write_text(QUEUE)
+
+    def test_fold_and_lines(self):
+        items = hb.parse_queue(QUEUE)
+        self.assertEqual([i["id"] for i in items], ["q1", "q2", "q3"])      # q4's latest status is done
+        self.assertEqual(hb.queue_line(items[0]), '[q1] reply to card c-1204-1342-a "Plumber": go')
+        self.assertEqual(hb.queue_line(items[1]), "[q2] voice memo: buy milk")
+        self.assertIn('[q3] comment on task 34 "Taxes" (', hb.queue_line(items[2]))
+
+    def test_queue_replaces_memos_and_marker_comments_are_skipped(self):
+        c = {7: [{"id": 7, "comment": "<p>real</p>"}], 9: [{"id": 5, "comment": "<p>Andy (dashbeam): hi</p>"}, {"id": 6, "comment": "<p>andy (voice): x</p>"}]}
+        get = lambda cfg, path, params=None: fake_get(cfg, path, params) if not path.startswith("/tasks") else c.get(int(path.split("/")[2]), [])
+        out = []
+        hb.listen_once(dry_run=True, memos_file=self.memos, comments_fn=lambda: hb.planbeam_comments(get), say=out.append, queue_file=self.q)
+        msg = out[0]
+        print("\n" + msg)
+        self.assertTrue(msg.startswith("[listener] 3 queue items, 1 ticket comment"))
+        self.assertNotIn("plumber", msg)                                    # memos.md is not read while the queue exists
+        self.assertNotIn("Andy (dashbeam)", msg)
+        self.assertIn("real", msg)
+        self.assertIn("dashbeam queue done ID", msg)
+
+    def test_no_queue_file_falls_back_to_memos(self):
+        out = []
+        hb.listen_once(dry_run=True, memos_file=self.memos, comments_fn=self.comments, say=out.append, queue_file=self.d / "none.jsonl")
+        self.assertIn("2 memos", out[0])
+
+    def test_target(self):
+        rows = "%1\tclaude\thome\t0\t\n%2\tclaude\thome\t1\t\n"
+        fake = lambda *a, check=True: types_ns(stdout=rows)
+        with mock.patch.object(hb, "tmux", fake), mock.patch.object(hb, "manager_pane", return_value="%1"):
+            with mock.patch.object(hb, "load_cfg", return_value={}):
+                self.assertEqual(hb.listen_pane(), "%1")
+            with mock.patch.object(hb, "load_cfg", return_value={"listen_target": "second"}):
+                self.assertEqual(hb.listen_pane(), "%2")
+            with mock.patch.object(hb, "load_cfg", return_value={"listen_pane": "%2"}):
+                self.assertEqual(hb.listen_pane(), "%2")
 
 
 def types_ns(**k):

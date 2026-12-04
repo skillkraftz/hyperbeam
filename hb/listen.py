@@ -1,9 +1,10 @@
-# hyperbeam, part 'listen': `hyperbeam listen`, the phone's memos (~/manager/memos.md) and comments on planbeam (Vikunja) tickets are pasted into the second
-# manager pane, when its Claude is idle with an empty input box (decision 2026-12-04-listener). Runs in the namespace of the `hyperbeam` script: no imports of its own.
+# hyperbeam, part 'listen': `hyperbeam listen`, the phone's queue (~/manager/queue.jsonl; memos.md until it exists) and comments on planbeam (Vikunja) tickets are pasted into the second
+# manager pane (the one Andy talks to), when its Claude is idle with an empty input box (decision 2026-12-04-listener). Runs in the namespace of the `hyperbeam` script: no imports of its own.
 LISTEN_POLL = 30
 LISTEN_ITEM_MAX = 1500
 LISTEN_WEB = "https://xps-1.tail9babd7.ts.net:10000"
 LISTEN_UNIT = "hyperbeam-listen.service"
+LISTEN_SKIP = ("manager:", "andy (dashbeam):", "andy (voice):")     # the manager's own comments, and the ones dashbeam already put in the queue
 
 
 def listen_state_file():
@@ -15,7 +16,7 @@ def listen_load():
         d = json.loads(listen_state_file().read_text())
     except Exception:
         d = {}
-    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "seeded": bool(d.get("seeded"))}
+    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded"))}
 
 
 def listen_save(d):
@@ -43,6 +44,36 @@ def parse_memos(text):
         else:
             cur = None
     return [(hashlib.sha1("\n".join(i).encode()).hexdigest()[:16], "\n".join(i).strip()) for i in items]
+
+
+def parse_queue(text):
+    """~/manager/queue.jsonl: one JSON object per line, an item (id, source, text, ref, title...) or a later status line for the same id. Fields of later lines override
+    earlier ones; -> [item] in first-seen order whose latest status is `new`."""
+    items = {}
+    for l in text.splitlines():
+        try:
+            r = json.loads(l)
+            items.setdefault(str(r["id"]), {}).update(r)
+        except Exception:
+            continue
+    return [i for i in items.values() if i.get("status", "new") == "new"]
+
+
+def queue_line(q):
+    """One queue item as a message line: `[id] reply to card c-1 "title": text`, `comment on task 34 "title": text`, `voice memo: text`."""
+    src, ref, title = str(q.get("source", "")), str(q.get("ref") or ""), q.get("title") or ""
+    kind, _, num = ref.partition(":")
+    num = num or str(q.get("card") or q.get("task") or "")
+    t = f' "{title}"' if title else ""
+    if "card" in src or kind == "card":
+        head = f"reply to card {num}{t}"
+    elif "comment" in src or "ticket" in src or kind == "task":
+        head = f"comment on task {num}{t}" + (f" ({LISTEN_WEB}/tasks/{num})" if num else "")
+    elif "voice" in src:
+        head = "voice memo"
+    else:
+        head = (src or "memo") + (f" ({ref})" if ref else "")
+    return f"[{q['id']}] {head}: " + listen_clip(str(q.get("text", ""))).replace("\n", "\n  ")
 
 
 def strip_html(s):
@@ -74,16 +105,20 @@ def planbeam_comments(get=vikunja_get):
         for t in get(cfg, f"/projects/{pr['id']}/tasks", {"per_page": 200}):
             for c in get(cfg, f"/tasks/{t['id']}/comments") or []:
                 text = strip_html(c.get("comment", ""))
-                if not text.lower().startswith("manager:"):
+                if not text.lower().startswith(LISTEN_SKIP):
                     out.append({"id": c["id"], "task": t["id"], "title": t.get("title", ""), "project": pr["title"], "text": text})
     return out
 
 
-def listen_collect(memos_file, comments_fn, state):
-    """-> (new memos [(hash, text)], new comments [dict], errors [str]). The first time the planbeam side runs, the comments that exist are marked delivered, not sent."""
-    errs, memos, comments = [], [], []
+def listen_collect(memos_file, comments_fn, state, queue_file=None):
+    """-> (new memos [(hash, text)], new comments [dict], errors [str], new queue items [dict]). The queue file (queue_file, if it exists) replaces memos.md. The first time
+    the planbeam side runs, the comments that exist are marked delivered, not sent."""
+    errs, memos, comments, queue = [], [], [], []
     try:
-        memos = [m for m in parse_memos(Path(memos_file).read_text()) if m[0] not in state["memos"]]
+        if queue_file and Path(queue_file).exists():
+            queue = [q for q in parse_queue(Path(queue_file).read_text()) if str(q["id"]) not in state["queue"]]
+        else:
+            memos = [m for m in parse_memos(Path(memos_file).read_text()) if m[0] not in state["memos"]]
     except FileNotFoundError:
         pass
     except OSError as e:
@@ -96,26 +131,29 @@ def listen_collect(memos_file, comments_fn, state):
         comments = [c for c in allc if c["id"] not in state["comments"]]
     except Exception as e:
         errs.append(f"planbeam: {e}")
-    return memos, comments, errs
+    return memos, comments, errs, queue
 
 
 def listen_clip(s):
     return s if len(s) <= LISTEN_ITEM_MAX else s[:LISTEN_ITEM_MAX] + " [...]"
 
 
-def listen_message(memos, comments):
-    n = [f"{len(memos)} memo{'s' * (len(memos) != 1)}" if memos else "", f"{len(comments)} ticket comment{'s' * (len(comments) != 1)}" if comments else ""]
+def listen_message(memos, comments, queue=()):
+    n = [f"{len(queue)} queue item{'s' * (len(queue) != 1)}" if queue else "", f"{len(memos)} memo{'s' * (len(memos) != 1)}" if memos else "", f"{len(comments)} ticket comment{'s' * (len(comments) != 1)}" if comments else ""]
     out = ["[listener] " + ", ".join(x for x in n if x), ""]
+    for q in queue:
+        out.append(queue_line(q))
     for _, t in memos:
         out.append("memo: " + listen_clip(t).replace("\n", "\n  "))
     for c in comments:
         out.append(f"ticket comment in {c.get('project', 'Life')} on task {c['task']} \"{c['title']}\" ({LISTEN_WEB}/tasks/{c['task']}): " + listen_clip(c["text"]).replace("\n", "\n  "))
-    return "\n".join(out) + "\n\nHandle these per the manager role (Listener section)."
+    return "\n".join(out) + "\n\nHandle these per the manager role (Listener section)" + (": mark each queue item handled with `dashbeam queue done ID`." if queue else ".")
 
 
 def listen_pane():
-    """The second manager's pane: `listen_pane` in config.toml (a pane id) if set; else the pane with the tmux pane option @hb_listen set (tmux set -p @hb_listen 1);
-    else the second Claude pane of the manager session's home window (the first is manager_pane(), the one Andy talks to). None if there is none."""
+    """Where the listener pastes: `listen_pane` in config.toml (a pane id) if set; else the pane with the tmux pane option @hb_listen set (tmux set -p @hb_listen 1);
+    else by `listen_target`: "manager" (the default) = manager_pane(), the one Andy talks to; "second" = the second Claude pane of the manager session's home window.
+    None if there is none."""
     want = str(load_cfg().get("listen_pane") or "")
     rows = [l.split("\t") for l in tmux("list-panes", "-s", "-t", f"={MENU}", "-F", "#{pane_id}\t#{pane_current_command}\t#{window_name}\t#{pane_index}\t#{@hb_listen}",
                                         check=False).stdout.splitlines()]
@@ -125,6 +163,8 @@ def listen_pane():
     if tagged:
         return tagged[0]
     first = manager_pane()
+    if cfg_get("listen_target") != "second":
+        return first
     rest = [r[0] for r in rows if r[1] == "claude" and r[2] == "home" and r[0] != first]
     return rest[0] if rest else None
 
@@ -144,32 +184,34 @@ def paste_to(pane, text):
     tmux("send-keys", "-t", pane, "Enter")
 
 
-def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print):
+def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print, queue_file=None):
     """One check. -> True if something was delivered (or printed). New items count as delivered only after the paste."""
     memos_file = memos_file or Path.home() / "manager" / "memos.md"
+    queue_file = queue_file or Path.home() / "manager" / "queue.jsonl"
     state = listen_load()
     if dry_run:
         state["seeded"] = True       # show every undelivered item, existing comments included; nothing is saved
-    memos, comments, errs = listen_collect(memos_file, comments_fn, state)
+    memos, comments, errs, queue = listen_collect(memos_file, comments_fn, state, queue_file)
     for e in errs:
         listen_log(e)
         say(f"listen: {e}")
     if not dry_run:
         listen_save(state)           # keeps the first-run seeding
-    if not memos and not comments:
+    if not memos and not comments and not queue:
         return False
-    msg = listen_message(memos, comments)
+    msg = listen_message(memos, comments, queue)
     if dry_run:
         say(msg)
         return True
     pane = listen_pane()
     if not pane or not pane_ready(pane):
-        return False                 # no second manager, or busy / typing: next poll
+        return False                 # no manager pane, or busy / typing: next poll
     paste_to(pane, msg)
     state["memos"] += [h for h, _ in memos]
     state["comments"] += [c["id"] for c in comments]
+    state["queue"] += [str(q["id"]) for q in queue]
     listen_save(state)
-    listen_log(f"delivered {len(memos)} memos, {len(comments)} comments to {pane}")
+    listen_log(f"delivered {len(queue)} queue items, {len(memos)} memos, {len(comments)} comments to {pane}")
     return True
 
 
