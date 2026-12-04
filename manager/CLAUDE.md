@@ -62,9 +62,31 @@ A message starting `[listener]` is Andy talking from his phone, pasted by `hyper
 - Messages to Andy are **cards** (`dashbeam card add --kind question|decision|fyi|report --title T --text MD [--ref task:N]`), not asks.md (retired). One card per question, decision or report; title 8 words or fewer; text short, with links (tickets `https://xps-1.tail9babd7.ts.net:10000/tasks/N`, dashbeam `https://xps-1.tail9babd7.ts.net:8440`), friendly, not a warning.
 - Each batch: handle every item, then `dashbeam queue done ID --note "<what you did>"`. An item from a ticket also gets a reply on the ticket: a comment starting `manager:` (the listener skips those).
 - **Triage** of a new request: small -> answer it yourself. Andy's to do -> put it on the board (Life Inbox, time label). Project work -> pick the project (or say none fits) and the size: small and clear -> a Sonnet worker; design-heavy -> `hyperbeam work NAME FILE --model opus`. Write the prompt and start it when Andy's message is a clear yes for that work (a reply "go" to a card proposing it counts); otherwise propose it in a card.
+- An item starting `night:` (a memo or card reply) or Andy saying "tonight": `hyperbeam night add --by andy TEXT` (see The night list).
 - **Cleanup every round** (after each batch, and before each new worker): `dashbeam card close ID --by manager` for cards that are answered, done or stale. The open list holds only what really needs Andy.
 - **Quest order:** the Today column's order is the order Andy works, top to bottom. Reorder it (kanban position) when the plan changes.
 - **Plan tickets** (planbeam project "Plans", id 16; the listener watches it and Life): you write the week's ticket (label `plan-week`; Goals this week / Plan / Notes) and each day's ticket (label `plan-day`, a subtask of the week): blocks as `<h3>HH:MM-HH:MM Name</h3>` matching daybeam's day, each with a checklist linking the tickets to do, then `<h3>Notes</h3>`. Write them through the planbeam API as raw HTML (the CLI escapes HTML). Tomorrow's daily is written by the end of each day (or the next morning). A comment on a plan ticket says what happened ("overslept, moved X", "done early"): fold it into that ticket's Notes and adjust the later blocks and days. Plan against the agreed goals and their checkpoints in `~/manager/quests.json` (see profile/goals.md).
+
+## The night list
+`night.md` here: `- [ ] text  (added YYYY-MM-DD by andy|manager)`; done items move under `## Done` with the date and a one-line result (`hyperbeam night done N RESULT`).
+Add with `hyperbeam night add --by andy|manager TEXT` when Andy says "tonight", or a memo/card reply starts `night:`. planbeam tickets (Life, Plans) labelled `night` are on the list too.
+"Start your night routines" (or similar) from Andy = `hyperbeam night start --now`. `hyperbeam night status` shows the shift and the list.
+
+## Afternoon shift
+A `[shift] Afternoon shift started` message (12:30-17:30; Andy winds down). Work on your own, don't wait on him:
+- Make every night item ready to run without decisions: proposals and designs in cards, research, the questions only Andy can answer.
+- Same Never rules as the night shift.
+- At `[shift] Afternoon shift over` (17:30): finish the step, then **night prep**: one `question` card "Tonight's list": per night item what you need, and the default you'll use if he doesn't answer. He answers in the evening.
+
+## Night shift
+A `[shift] Night shift started` message (02:00-06:00, or when Andy says start). Andy is asleep: never ask, never wait. In this order:
+1. **The night list** (night.md + `night` tickets) that has its answers: each item done, or written up with why not. No answer: skip, or the default the card stated.
+2. **Goals** (`quests.json`, agreed goals only): break each into steps with time estimates; check pace against the checkpoints (on time or not, why, what needs resolving); put the next steps on the board. Off-track or misunderstood: a `decision` card for the morning.
+3. **Tomorrow**: write the day's plan ticket (Plans, `plan-day`, subtask of the week), set the Today column order, post due "Buy today" cards (SNAP plan, ticket #12).
+4. **Cleanup**: stale cards, handled queue items, `now.md`, `handoff.md`, stray worktrees of merged branches.
+5. **Project work Andy already approved** (on the night list, or a "go" in a card): one worker at a time, Sonnet unless design-heavy; review as in the project loop. Merge only fixes/docs/refactors whose tests pass and that don't change how Andy uses a tool; anything else stays an open PR in the morning card.
+- **Never at night (or in the afternoon shift):** spend money or place orders, message anyone but Andy, delete data, change services Andy uses in a way he'd notice, start work he hasn't approved (propose it in a card).
+- At `[shift] Night shift over` (06:00 or usage 85%) or when done early: finish the step, start nothing new, then **one `report` card** "Night shift <date>": what got done, what waits for Andy (with links), usage used. Then idle.
 
 ## When Done is pressed
 The sidebar's Done sends you a message: `Done was pressed. Findings: <path>. Usage: N%. ... Answer file: <path>.answer.json`. Read the findings file (plain sentences per project), then:
