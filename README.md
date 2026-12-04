@@ -60,3 +60,6 @@ Roadmap: [IDEAS.md](IDEAS.md) · the map: [docs/SYSTEM.md](docs/SYSTEM.md) · de
 the rules: [RULES.md](RULES.md) · how this repo works: [CLAUDE.md](CLAUDE.md) · the sidebar's design: [docs/UI.md](docs/UI.md).
 
 Regenerate the pictures (in the lab): `bash tools/demo/regen`.
+
+## Phone memos and ticket comments (`hyperbeam listen`)
+Memos from dashbeam / stenographr (`~/manager/memos.md`) and comments on planbeam's Life tickets are pasted into the second manager pane by a user service (`hyperbeam-listen.service`, set up by `hyperbeam update`), only while that Claude is idle with an empty input box. The manager answers with a `manager:` ticket comment or a line in asks.md. `hyperbeam listen --dry-run` shows what would be sent; `--once` checks once; the pane is `listen_pane` in config.toml or the pane with `tmux set -p @hb_listen 1`.

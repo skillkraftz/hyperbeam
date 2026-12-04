@@ -143,6 +143,7 @@ def cmd_update_finish(a):
             tag_session(sess)       # refresh the key hints in the status bars
             refresh_claude_pane(sess)
     restart_menus()
+    listen_install()
     own = os.environ.get("TMUX_PANE", "")
     panes = claude_panes()
     if not panes:
@@ -199,6 +200,11 @@ def main():
     tr.add_argument("branch")
     tr.add_argument("--yes", action="store_true")
     tr.set_defaults(f=lambda a: do_update(a.branch, a.yes))
+    ls = sub.add_parser("listen", help="phone memos and planbeam ticket comments -> the second manager (a loop; --once, --dry-run, --install)")
+    ls.add_argument("--once", action="store_true")
+    ls.add_argument("--dry-run", action="store_true", help="print what would be pasted, change nothing")
+    ls.add_argument("--install", action="store_true", help="write and (re)start the systemd user service")
+    ls.set_defaults(f=cmd_listen)
     uf = sub.add_parser("_update-finish")
     uf.add_argument("--yes", action="store_true")
     uf.set_defaults(f=cmd_update_finish)

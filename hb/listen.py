@@ -1,0 +1,213 @@
+# hyperbeam, part 'listen': `hyperbeam listen`, the phone's memos (~/manager/memos.md) and comments on planbeam (Vikunja) tickets are pasted into the second
+# manager pane, when its Claude is idle with an empty input box (decision 2026-12-04-listener). Runs in the namespace of the `hyperbeam` script: no imports of its own.
+LISTEN_POLL = 30
+LISTEN_ITEM_MAX = 1500
+LISTEN_PROJECT = "Life"
+LISTEN_WEB = "https://xps-1.tail9babd7.ts.net:10000"
+LISTEN_UNIT = "hyperbeam-listen.service"
+
+
+def listen_state_file():
+    return DATA_DIR / "listen.json"
+
+
+def listen_load():
+    try:
+        d = json.loads(listen_state_file().read_text())
+    except Exception:
+        d = {}
+    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "seeded": bool(d.get("seeded"))}
+
+
+def listen_save(d):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = listen_state_file().with_name("listen.json.new")
+    tmp.write_text(json.dumps(d))
+    tmp.replace(listen_state_file())
+
+
+def listen_log(msg):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    with open(DATA_DIR / "listen.log", "a") as f:
+        f.write(time.strftime("%F %T ") + msg + "\n")
+
+
+def parse_memos(text):
+    """Open items of memos.md: `- [ ] ...` at the start of a line plus its continuation lines (indented two spaces) -> [(hash of the item, text without the checkbox)]."""
+    items, cur = [], None
+    for l in text.split("\n"):
+        if l.startswith("- [ ] "):
+            cur = [l[6:]]
+            items.append(cur)
+        elif l.startswith("  ") and cur is not None:
+            cur.append(l[2:])
+        else:
+            cur = None
+    return [(hashlib.sha1("\n".join(i).encode()).hexdigest()[:16], "\n".join(i).strip()) for i in items]
+
+
+def strip_html(s):
+    s = re.sub(r"</p>|<br\s*/?>|</li>", "\n", s or "")
+    s = re.sub(r"<[^>]+>", "", s)
+    return re.sub(r"\n{3,}", "\n\n", s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&#39;", "'")).strip()
+
+
+def vikunja_get(cfg, path, params=None):
+    url = cfg["url"].rstrip("/") + "/api/v1" + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + cfg["token"]})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return json.loads(r.read())
+
+
+def planbeam_comments(get=vikunja_get):
+    """Comments on the open tasks of the Life project (read only; token from ~/.config/planbeam/config.toml like dashbeam) -> [{id, task, title, text}],
+    the manager's own (starting `manager:`) left out."""
+    f = Path(os.environ.get("PLANBEAM_CONFIG") or Path.home() / ".config/planbeam/config.toml")
+    cfg = tomllib.loads(f.read_text())
+    if not cfg.get("url") or not cfg.get("token"):
+        raise RuntimeError("planbeam config needs url and token")
+    life = next((p for p in get(cfg, "/projects", {"per_page": 100}) if p["title"].lower() == LISTEN_PROJECT.lower()), None)
+    if not life:
+        raise RuntimeError(f"no planbeam project '{LISTEN_PROJECT}'")
+    out = []
+    for t in get(cfg, f"/projects/{life['id']}/tasks", {"per_page": 200}):
+        for c in get(cfg, f"/tasks/{t['id']}/comments") or []:
+            text = strip_html(c.get("comment", ""))
+            if not text.lower().startswith("manager:"):
+                out.append({"id": c["id"], "task": t["id"], "title": t.get("title", ""), "text": text})
+    return out
+
+
+def listen_collect(memos_file, comments_fn, state):
+    """-> (new memos [(hash, text)], new comments [dict], errors [str]). The first time the planbeam side runs, the comments that exist are marked delivered, not sent."""
+    errs, memos, comments = [], [], []
+    try:
+        memos = [m for m in parse_memos(Path(memos_file).read_text()) if m[0] not in state["memos"]]
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        errs.append(f"memos: {e}")
+    try:
+        allc = comments_fn()
+        if not state["seeded"]:
+            state["comments"] = sorted({c["id"] for c in allc} | set(state["comments"]))
+            state["seeded"] = True
+        comments = [c for c in allc if c["id"] not in state["comments"]]
+    except Exception as e:
+        errs.append(f"planbeam: {e}")
+    return memos, comments, errs
+
+
+def listen_clip(s):
+    return s if len(s) <= LISTEN_ITEM_MAX else s[:LISTEN_ITEM_MAX] + " [...]"
+
+
+def listen_message(memos, comments):
+    n = [f"{len(memos)} memo{'s' * (len(memos) != 1)}" if memos else "", f"{len(comments)} ticket comment{'s' * (len(comments) != 1)}" if comments else ""]
+    out = ["[listener] " + ", ".join(x for x in n if x), ""]
+    for _, t in memos:
+        out.append("memo: " + listen_clip(t).replace("\n", "\n  "))
+    for c in comments:
+        out.append(f"ticket comment on task {c['task']} \"{c['title']}\" ({LISTEN_WEB}/tasks/{c['task']}): " + listen_clip(c["text"]).replace("\n", "\n  "))
+    return "\n".join(out) + "\n\nHandle these per the manager role (Listener section)."
+
+
+def listen_pane():
+    """The second manager's pane: `listen_pane` in config.toml (a pane id) if set; else the pane with the tmux pane option @hb_listen set (tmux set -p @hb_listen 1);
+    else the second Claude pane of the manager session's home window (the first is manager_pane(), the one Andy talks to). None if there is none."""
+    want = str(load_cfg().get("listen_pane") or "")
+    rows = [l.split("\t") for l in tmux("list-panes", "-s", "-t", f"={MENU}", "-F", "#{pane_id}\t#{pane_current_command}\t#{window_name}\t#{pane_index}\t#{@hb_listen}",
+                                        check=False).stdout.splitlines()]
+    if want:
+        return want if any(r[0] == want for r in rows) else None
+    tagged = [r[0] for r in rows if len(r) > 4 and r[4]]
+    if tagged:
+        return tagged[0]
+    first = manager_pane()
+    rest = [r[0] for r in rows if r[1] == "claude" and r[2] == "home" and r[0] != first]
+    return rest[0] if rest else None
+
+
+def pane_ready(pane):
+    """Claude is there, not working ('esc to interrupt' on screen), and its input box is on screen and empty (so no typing, no permission prompt)."""
+    if not claude_in_pane(pane):
+        return False
+    screen = tmux("capture-pane", "-p", "-e", "-t", pane, check=False).stdout
+    return "esc to interrupt" not in screen and parse_input_box(screen) == ""
+
+
+def paste_to(pane, text):
+    tmux("set-buffer", "-b", "hb-listen", "--", text.strip())
+    tmux("paste-buffer", "-p", "-d", "-b", "hb-listen", "-t", pane)
+    time.sleep(0.5)
+    tmux("send-keys", "-t", pane, "Enter")
+
+
+def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print):
+    """One check. -> True if something was delivered (or printed). New items count as delivered only after the paste."""
+    memos_file = memos_file or Path.home() / "manager" / "memos.md"
+    state = listen_load()
+    if dry_run:
+        state["seeded"] = True       # show every undelivered item, existing comments included; nothing is saved
+    memos, comments, errs = listen_collect(memos_file, comments_fn, state)
+    for e in errs:
+        listen_log(e)
+        say(f"listen: {e}")
+    if not dry_run:
+        listen_save(state)           # keeps the first-run seeding
+    if not memos and not comments:
+        return False
+    msg = listen_message(memos, comments)
+    if dry_run:
+        say(msg)
+        return True
+    pane = listen_pane()
+    if not pane or not pane_ready(pane):
+        return False                 # no second manager, or busy / typing: next poll
+    paste_to(pane, msg)
+    state["memos"] += [h for h, _ in memos]
+    state["comments"] += [c["id"] for c in comments]
+    listen_save(state)
+    listen_log(f"delivered {len(memos)} memos, {len(comments)} comments to {pane}")
+    return True
+
+
+def cmd_listen(a):
+    """hyperbeam listen [--once] [--dry-run] [--install]: poll memos.md and planbeam every 30 s and paste what is new into the second manager."""
+    if a.install:
+        return listen_install()
+    if a.once or a.dry_run:
+        listen_once(a.dry_run)
+        return 0
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    lock = open(DATA_DIR / "listen.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("hyperbeam listen: already running")
+        return 1
+    listen_log("started")
+    while True:
+        try:
+            listen_once()
+        except Exception as e:
+            listen_log(f"error: {e}")
+        time.sleep(LISTEN_POLL)
+
+
+def listen_install():
+    """The user service that keeps `hyperbeam listen` running (restarts it on failure; a restart also loads new code). Skipped quietly where systemd --user is missing
+    or under the tests (HB_TMUX_SOCKET). -> 0."""
+    if os.environ.get("HB_TMUX_SOCKET") or not shutil.which("systemctl"):
+        return 0
+    unit = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user" / LISTEN_UNIT
+    text = ("[Unit]\nDescription=hyperbeam listen: phone memos and ticket comments to the second manager\n\n[Service]\n"
+            f"ExecStart={HERE / 'hyperbeam'} listen\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n")
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    if not unit.exists() or unit.read_text() != text:
+        unit.write_text(text)
+        subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
+    r = subprocess.run(["systemctl", "--user", "enable", "--now", LISTEN_UNIT], capture_output=True, text=True)
+    subprocess.run(["systemctl", "--user", "restart", LISTEN_UNIT], capture_output=True)
+    print("listen: " + ("service running" if r.returncode == 0 else f"service not started ({r.stderr.strip()})"))
+    return 0

@@ -57,6 +57,12 @@ hyperbeam, `hyperbeam NAME update` for a project), `close` the worker, then send
 - When the user says "wrap up", or the conversation is getting long: do the steps of "When Done is pressed" without the approval part (no answer file),
   commit in this folder. The next conversation starts from the notes, not from this chat.
 
+## Listener
+A message starting `[listener]` is Andy talking from his phone, pasted by `hyperbeam listen` into the second manager pane: memos (`~/manager/memos.md`) and comments on planbeam tickets. Memo tag `manager` = talk or decide; `task` = make sure it is on the board; `idea` = note it in the right project's notes.
+- Answer short, where he will see it: for a ticket comment, a comment on that ticket starting `manager:` (the listener skips those); for a memo, a line in `asks.md` (dashbeam shows it). Tick the memo `[x]` once handled.
+- A clear "go" / "do it" from Andy in a comment or memo about one specific piece of work is his yes for that work (the usual worker loop then applies). Anything bigger: ask in `asks.md`.
+- Two managers share `~/manager`: keep edits small and commit right after.
+
 ## When Done is pressed
 The sidebar's Done sends you a message: `Done was pressed. Findings: <path>. Usage: N%. ... Answer file: <path>.answer.json`. Read the findings file (plain sentences per project), then:
 1. Do what is yours: merge PRs you already reviewed and the user approved, `close` finished workers, drop stray worktrees only if their branch is merged. When you have read a findings file, move it to `done/read/`.
