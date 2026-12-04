@@ -21,14 +21,18 @@ MEMOS = """# Memos for the manager
 """
 
 TASKS = [{"id": 7, "title": "Fix the gate"}, {"id": 8, "title": "Taxes"}]
-COMMENTS = {7: [{"id": 1, "comment": "<p>go, do it</p>"}, {"id": 2, "comment": "<p>manager: on it</p>"}], 8: []}
+COMMENTS = {9: [{"id": 5, "comment": "<p>overslept, moved gym</p>"}], 10: [{"id": 6, "comment": "x"}], 7: [{"id": 1, "comment": "<p>go, do it</p>"}, {"id": 2, "comment": "<p>manager: on it</p>"}], 8: []}
 
 
 def fake_get(cfg, path, params=None):
     if path == "/projects":
-        return [{"id": 3, "title": "Life"}]
+        return [{"id": 3, "title": "Life"}, {"id": 16, "title": "Plans"}, {"id": 5, "title": "Other"}]
     if path == "/projects/3/tasks":
         return TASKS
+    if path == "/projects/16/tasks":
+        return [{"id": 9, "title": "Week 49"}]
+    if path == "/projects/5/tasks":
+        return [{"id": 10, "title": "Nope"}]
     return COMMENTS[int(path.split("/")[2])]
 
 
@@ -53,7 +57,8 @@ class Listen(unittest.TestCase):
         self.assertEqual([t.split("\n")[0][-16:] for _, t in m], ["call the plumber", "ographr) a thing"])
         self.assertIn("and ask about Friday", m[0][1])
         c = self.comments()
-        self.assertEqual([x["id"] for x in c], [1])          # the manager's own comment is skipped
+        self.assertEqual([x["id"] for x in c], [1, 5])       # the manager's own comment is skipped; Other is not watched
+        self.assertEqual([x["project"] for x in c], ["Life", "Plans"])
         self.assertEqual(c[0]["text"], "go, do it")
 
     def test_message_and_dry_run(self):
@@ -61,8 +66,9 @@ class Listen(unittest.TestCase):
         hb.listen_once(dry_run=True, memos_file=self.memos, comments_fn=self.comments, say=out.append)
         msg = out[0]
         print("\n" + msg)
-        self.assertTrue(msg.startswith("[listener] 2 memos, 1 ticket comment"))
-        self.assertIn('task 7 "Fix the gate" (https://xps-1.tail9babd7.ts.net:10000/tasks/7): go, do it', msg)
+        self.assertTrue(msg.startswith("[listener] 2 memos, 2 ticket comments"))
+        self.assertIn('ticket comment in Plans on task 9 "Week 49" (https://xps-1.tail9babd7.ts.net:10000/tasks/9): overslept, moved gym', msg)
+        self.assertIn('in Life on task 7 "Fix the gate" (https://xps-1.tail9babd7.ts.net:10000/tasks/7): go, do it', msg)
         self.assertTrue(msg.endswith("Handle these per the manager role (Listener section)."))
         self.assertFalse(hb.listen_state_file().exists())     # dry run saves nothing
 
@@ -71,7 +77,7 @@ class Listen(unittest.TestCase):
             hb.listen_once(memos_file=self.memos, comments_fn=self.comments)
         st = hb.listen_load()
         self.assertTrue(st["seeded"])
-        self.assertEqual(st["comments"], [1])
+        self.assertEqual(st["comments"], [1, 5])
         self.assertEqual(st["memos"], [])                    # nothing delivered: no pane
 
     def test_delivery_only_when_ready(self):
@@ -105,7 +111,7 @@ class Listen(unittest.TestCase):
                     time.sleep(0.5)
                     run("send-keys", "-t", pane2, "C-d")
                     time.sleep(0.3)
-                    self.assertIn("[listener] 2 memos, 1 ticket comment", got.read_text())
+                    self.assertIn("[listener] 2 memos, 2 ticket comments", got.read_text())
                     self.assertEqual(len(hb.listen_load()["memos"]), 2)
                     self.assertFalse(hb.listen_once(memos_file=self.memos, comments_fn=self.comments))    # nothing new
             finally:
