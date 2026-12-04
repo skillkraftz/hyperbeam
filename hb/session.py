@@ -181,14 +181,14 @@ def trust_folder(path):
         return False
 
 
-def claude_base(plan=False):
+def claude_base(plan=False, model=None):
     """Every Claude hyperbeam starts uses the configured model, effort and permissions. plan: it starts in plan mode (injected prompts), but only with the
     opusplan model (plans_first); with permissions "skip" bypass is then only allowed, so approving the plan can switch to it (both flags together would
     leave the mode unclear)."""
     plan = plan and plans_first()
     skip = cfg_get("claude_permissions") == "skip"
     mode = (" --permission-mode plan" + (" --allow-dangerously-skip-permissions" if skip else "")) if plan else (" --dangerously-skip-permissions" if skip else "")
-    return f"claude --model {cfg_get('claude_model')} --effort {cfg_get('claude_effort')}{mode}"
+    return f"claude --model {model or cfg_get('claude_model')} --effort {cfg_get('claude_effort')}{mode}"
 
 
 def worker_flags():

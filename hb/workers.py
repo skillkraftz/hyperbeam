@@ -55,7 +55,7 @@ def newest_report(name, since=0):
 
 
 def cmd_work(a):
-    """hyperbeam work NAME PROMPT_FILE: make sure the user's session NAME runs, then start the worker `claude-NAME`: a fresh Claude (no plan mode) in the project's
+    """hyperbeam work NAME PROMPT_FILE [--model M]: make sure the user's session NAME runs, then start the worker `claude-NAME`: a fresh Claude (no plan mode) in the project's
     folder, with WORKER.md and the prompt. Asks nothing: start-check problems go to the top of the worker's prompt. One worker per project."""
     name = a.name
     if not project_exists(name) or sanitize(name) == MENU:
@@ -85,7 +85,7 @@ def cmd_work(a):
     envargs = project_envargs(name, man, path, {"HB_WORKER": "1", "HB_STATE": str(wd), "HB_REPORTS": str(reports_dir(name))})
     pane = new_pane(["new-session", "-d", "-s", wsess, "-n", "claude", "-x", "200", "-y", "50", "-c", str(path), *envargs])
     tmux("set-option", "-t", f"={wsess}", "detach-on-destroy", "off", check=False)
-    send_line(pane, f'{claude_base()}{worker_flags()} "$(cat {shlex.quote(str(prompt))})"')
+    send_line(pane, f'{claude_base(model=getattr(a, "model", None))}{worker_flags()} "$(cat {shlex.quote(str(prompt))})"')
     print(f"{name}: worker started in the tmux session {wsess} ({len(findings)} start-check problems added to its prompt)."
           f" `hyperbeam wait {name}` waits for it; the report goes to {reports_dir(name)}/")
     return 0
