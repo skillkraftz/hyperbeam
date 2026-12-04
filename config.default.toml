@@ -7,3 +7,5 @@ projects_dir = "~/projects"
 open_mode = "sidebar"
 # GitHub owners hyperbeam leaves alone (no PR badge, no Merge, not checked by `hyperbeam verify`). Put it in your own config, e.g. ["algoviewz"].
 ignore_owners = []
+# planbeam projects `hyperbeam listen` watches for comments: titles or ids.
+listen_projects = ["Life", "Plans"]

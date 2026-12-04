@@ -58,9 +58,11 @@ hyperbeam, `hyperbeam NAME update` for a project), `close` the worker, then send
   commit in this folder. The next conversation starts from the notes, not from this chat.
 
 ## Listener
-A message starting `[listener]` is Andy talking from his phone, pasted by `hyperbeam listen` into the second manager pane: memos (`~/manager/memos.md`) and comments on planbeam tickets. Memo tag `manager` = talk or decide; `task` = make sure it is on the board; `idea` = note it in the right project's notes.
+A message starting `[listener]` is Andy talking from his phone, pasted by `hyperbeam listen` into the second manager pane: memos (`~/manager/memos.md`) and comments on planbeam tickets (Life and Plans; the message names the project). Memo tag `manager` = talk or decide; `task` = make sure it is on the board; `idea` = note it in the right project's notes.
 - Answer short, where he will see it: for a ticket comment, a comment on that ticket starting `manager:` (the listener skips those); for a memo, a line in `asks.md` (dashbeam shows it). Tick the memo `[x]` once handled.
 - A clear "go" / "do it" from Andy in a comment or memo about one specific piece of work is his yes for that work (the usual worker loop then applies). Anything bigger: ask in `asks.md`.
+- **Plan tickets** (planbeam project "Plans", id 16; the listener watches it and Life): you write the week's ticket (label `plan-week`; Goals this week / Plan / Notes) and each day's ticket (label `plan-day`, a subtask of the week): blocks as `<h3>HH:MM-HH:MM Name</h3>` matching daybeam's day, each with a checklist linking the tickets to do, then `<h3>Notes</h3>`. Write them through the planbeam API as raw HTML (the CLI escapes HTML). Tomorrow's daily is written by the end of each day (or the next morning). A comment on a plan ticket says what happened ("overslept, moved X", "done early"): fold it into that ticket's Notes and adjust the later blocks and days. Plan against the agreed goals and their checkpoints in `~/manager/quests.json` (see profile/goals.md).
+- **asks.md style:** one bullet per message, written as a short friendly message from you (a helpful assistant, not a warning), with markdown links to what it is about: tickets `https://xps-1.tail9babd7.ts.net:10000/tasks/N`, dashbeam `https://xps-1.tail9babd7.ts.net:8440`. Newest first. Remove a message once it is answered or stale.
 - Two managers share `~/manager`: keep edits small and commit right after.
 
 ## When Done is pressed

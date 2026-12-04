@@ -2,7 +2,6 @@
 # manager pane, when its Claude is idle with an empty input box (decision 2026-12-04-listener). Runs in the namespace of the `hyperbeam` script: no imports of its own.
 LISTEN_POLL = 30
 LISTEN_ITEM_MAX = 1500
-LISTEN_PROJECT = "Life"
 LISTEN_WEB = "https://xps-1.tail9babd7.ts.net:10000"
 LISTEN_UNIT = "hyperbeam-listen.service"
 
@@ -60,21 +59,23 @@ def vikunja_get(cfg, path, params=None):
 
 
 def planbeam_comments(get=vikunja_get):
-    """Comments on the open tasks of the Life project (read only; token from ~/.config/planbeam/config.toml like dashbeam) -> [{id, task, title, text}],
+    """Comments on the open tasks of the projects in `listen_projects` (Life and Plans) (read only; token from ~/.config/planbeam/config.toml like dashbeam) -> [{id, task, title, project, text}],
     the manager's own (starting `manager:`) left out."""
     f = Path(os.environ.get("PLANBEAM_CONFIG") or Path.home() / ".config/planbeam/config.toml")
     cfg = tomllib.loads(f.read_text())
     if not cfg.get("url") or not cfg.get("token"):
         raise RuntimeError("planbeam config needs url and token")
-    life = next((p for p in get(cfg, "/projects", {"per_page": 100}) if p["title"].lower() == LISTEN_PROJECT.lower()), None)
-    if not life:
-        raise RuntimeError(f"no planbeam project '{LISTEN_PROJECT}'")
+    wanted = [str(x).lower() for x in cfg_get("listen_projects")]
+    projects = [p for p in get(cfg, "/projects", {"per_page": 100}) if p["title"].lower() in wanted or str(p["id"]) in wanted]
+    if not projects:
+        raise RuntimeError(f"no planbeam project among {cfg_get('listen_projects')}")
     out = []
-    for t in get(cfg, f"/projects/{life['id']}/tasks", {"per_page": 200}):
-        for c in get(cfg, f"/tasks/{t['id']}/comments") or []:
-            text = strip_html(c.get("comment", ""))
-            if not text.lower().startswith("manager:"):
-                out.append({"id": c["id"], "task": t["id"], "title": t.get("title", ""), "text": text})
+    for pr in projects:
+        for t in get(cfg, f"/projects/{pr['id']}/tasks", {"per_page": 200}):
+            for c in get(cfg, f"/tasks/{t['id']}/comments") or []:
+                text = strip_html(c.get("comment", ""))
+                if not text.lower().startswith("manager:"):
+                    out.append({"id": c["id"], "task": t["id"], "title": t.get("title", ""), "project": pr["title"], "text": text})
     return out
 
 
@@ -108,7 +109,7 @@ def listen_message(memos, comments):
     for _, t in memos:
         out.append("memo: " + listen_clip(t).replace("\n", "\n  "))
     for c in comments:
-        out.append(f"ticket comment on task {c['task']} \"{c['title']}\" ({LISTEN_WEB}/tasks/{c['task']}): " + listen_clip(c["text"]).replace("\n", "\n  "))
+        out.append(f"ticket comment in {c.get('project', 'Life')} on task {c['task']} \"{c['title']}\" ({LISTEN_WEB}/tasks/{c['task']}): " + listen_clip(c["text"]).replace("\n", "\n  "))
     return "\n".join(out) + "\n\nHandle these per the manager role (Listener section)."
 
 
