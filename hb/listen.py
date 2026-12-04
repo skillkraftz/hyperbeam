@@ -16,7 +16,7 @@ def listen_load():
         d = json.loads(listen_state_file().read_text())
     except Exception:
         d = {}
-    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded"))}
+    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0}
 
 
 def listen_save(d):
@@ -210,6 +210,7 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
     state["memos"] += [h for h, _ in memos]
     state["comments"] += [c["id"] for c in comments]
     state["queue"] += [str(q["id"]) for q in queue]
+    state["delivered_at"] = time.time()          # manager-state.json: busy because of Andy, not a shift
     listen_save(state)
     listen_log(f"delivered {len(queue)} queue items, {len(memos)} memos, {len(comments)} comments to {pane}")
     return True
@@ -230,11 +231,20 @@ def cmd_listen(a):
         print("hyperbeam listen: already running")
         return 1
     listen_log("started")
+    usage_at = 0
     while True:
         try:
             listen_once()
         except Exception as e:
             listen_log(f"error: {e}")
+        manager_state_write()                    # for dashbeam (shift part)
+        if time.time() - usage_at >= SHIFT_USAGE_EVERY:
+            usage_at = time.time()
+            try:
+                if shift_usage_check():
+                    listen_log("shift: usage over the limit, stopping the shift")
+            except Exception as e:
+                listen_log(f"shift usage check: {e}")
         time.sleep(LISTEN_POLL)
 
 

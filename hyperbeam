@@ -13,7 +13,7 @@ from pathlib import Path
 
 # The code lives in hb/*.py, one file per part (see CLAUDE.md). The parts run in this script's namespace, in this order,
 # so it behaves as the one file it was split from (tests and tools patch names on this module).
-for _part in ("config", "state", "session", "workers", "checks", "sidebar", "lab", "verify", "verbs", "new", "context", "merge", "done", "listen", "info", "menu", "cli"):
+for _part in ("config", "state", "session", "workers", "checks", "sidebar", "lab", "verify", "verbs", "new", "context", "merge", "done", "listen", "shift", "info", "menu", "cli"):
     _f = Path(os.path.realpath(__file__)).parent / "hb" / f"{_part}.py"
     exec(compile(_f.read_text(), str(_f), "exec"), globals())
 del _part, _f

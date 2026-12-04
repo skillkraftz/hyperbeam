@@ -80,7 +80,7 @@ USER_KEYS = [("C-a |  /  C-a -", "split right / below"), ("C-a h j k l", "select
 HINT = "M-arrows pane  M-z zoom  M-h menu  M-s sidebar  M-[ M-] stack  M-y copy"
 
 
-DEFAULTS = {"open_mode": "sidebar", "claude_model": "sonnet", "manager_model": "opus", "claude_effort": "medium", "claude_permissions": "skip", "menu_width": 45, "recent_days": 7, "context_warn": 300000, "listen_projects": ["Life", "Plans"], "listen_target": "manager"}
+DEFAULTS = {"open_mode": "sidebar", "claude_model": "sonnet", "manager_model": "opus", "claude_effort": "medium", "claude_permissions": "skip", "menu_width": 45, "recent_days": 7, "context_warn": 300000, "listen_projects": ["Life", "Plans"], "listen_target": "manager", "shift_afternoon": "12:30-17:30", "shift_night": "02:00-06:00", "shift_stop_usage": 85}
 CHOICES = {"open_mode": ["sidebar", "switch", "window"], "claude_model": ["sonnet", "opusplan", "opus", "haiku", "fable"], "manager_model": ["opus", "fable", "sonnet", "opusplan", "haiku"],
            "claude_effort": ["low", "medium", "high", "xhigh", "max"], "claude_permissions": ["skip", "ask"], "menu_width": [35, 40, 45, 50, 55, 60], "recent_days": [1, 3, 7, 14, 30]}
 CONFIG_NOTES = {"open_mode": '"sidebar" (desktop): one kitty window, menu on the left, tmux on the right that switches sessions. "switch": Open switches this terminal. "window": a new kitty window per project. Over SSH it is always switch.',

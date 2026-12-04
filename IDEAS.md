@@ -14,6 +14,7 @@ One line each. A PR that finishes an item moves it to Done (PR number, decision 
 - Exporting the parts: the machine keeps every record; a reference-carrying summary is what Claude reads when it needs context.
 
 ## Done
+- ~~The manager's own shifts: afternoon prep, night shift on the night list, manager-state.json for dashbeam~~ Done (`hyperbeam shift`, `hyperbeam night`, decision 2026-12-04-manager-shifts).
 - ~~Phone memos and ticket comments reach the second manager~~ Done (`hyperbeam listen`, decision 2026-12-04-listener).
 - ~~Done's hand-off fixes: manager state from the right folder and the pane, no paste over typing, approved means walk away, clean /exit before the fresh start~~ Done (decision done-handoff-fixes).
 - ~~Done finds unonboarded projects, open PRs, workers and worktrees, and the manager resolves them; fresh manager start with a handoff~~ Done (decision done-hands-wrapup-to-manager).
