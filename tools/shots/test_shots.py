@@ -125,6 +125,8 @@ class Layout(unittest.TestCase):
         Image.new("RGB", (1152, 2400), "green").save(fresh)
         made, listing = shots.make_compare(d, [{"name": "inbox", "path": "/"}], {}, {("inbox", "phone"): fresh}, d)
         self.assertEqual(listing, [("docs/inbox.png", "inbox")])
+        _, l2 = shots.make_compare(d, [{"name": "inbox", "path": "/"}], {"docs/old.png": "inbox"}, {("inbox", "phone"): fresh}, d)
+        self.assertIn("MISSING", l2[-1][1])
         self.assertLessEqual(max(Image.open(made[0]).size), 2000)
 
 

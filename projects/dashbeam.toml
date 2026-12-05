@@ -7,14 +7,16 @@ port = 3140
 [shots]
 live_url = "http://127.0.0.1:3140"
 [shots.readme_images]
-"docs/img/dashbeam-inbox-390.png" = "inbox"
-"docs/img/dashbeam-card-390.png" = "card"
-"docs/img/dashbeam-history-390.png" = "history-sent"
-"docs/img/dashbeam-controls-390.png" = "controls"
-"docs/img/dashbeam-hud-idle-390.png" = "inbox"
-"docs/img/dashbeam-390.png" = "inbox"
-"docs/img/dashbeam-legend-history-390.png" = "legend"
-"docs/img/dashbeam-quest-tabs-390.png" = "goals"
+"docs/img/dashbeam-hud.png" = "inbox"
+"docs/img/dashbeam-inbox.png" = "inbox"
+"docs/img/dashbeam-card.png" = "card"
+"docs/img/dashbeam-legend.png" = "legend"
+"docs/img/dashbeam-history.png" = "history-sent"
+"docs/img/dashbeam-controls.png" = "controls"
+"docs/img/dashbeam-projects.png" = "projects"
+"docs/img/dashbeam-shots.png" = "shots"
+"docs/img/dashbeam-goals.png" = "goals"
+"docs/img/dashbeam-journal.png" = "journal"
 
 [[shots.pages]]
 name = "inbox"
@@ -38,6 +40,13 @@ path = "/?tab=projects"
 [[shots.pages]]
 name = "goals"
 path = "/?tab=goals"
+[[shots.pages]]
+name = "journal"
+path = "/?tab=journal"
+actions = ["wait:1500"]
+[[shots.pages]]
+name = "shots"
+path = "/shots"
 [[shots.pages]]
 name = "legend"
 path = "/?tab=goals&legend=1"
