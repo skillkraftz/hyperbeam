@@ -1,0 +1,145 @@
+import importlib.machinery, importlib.util, json, tempfile, threading, unittest, zipfile
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+loader = importlib.machinery.SourceFileLoader("shots", str(HERE / "shots"))
+spec = importlib.util.spec_from_loader("shots", loader)
+shots = importlib.util.module_from_spec(spec)
+loader.exec_module(shots)
+
+PAGES = [{"name": "overflow", "path": "/overflow.html"}, {"name": "tiny", "path": "/tiny.html"}, {"name": "clean", "path": "/clean.html"}, {"name": "noviewport", "path": "/noviewport.html"},
+         {"name": "badaction", "path": "/clean.html", "actions": ["click:#nope"]}]
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+class Browser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(HERE / "fixtures")))
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.out = Path(tempfile.mkdtemp())
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            cls.findings, cls.shots = shots.shoot(pw, f"http://127.0.0.1:{cls.srv.server_address[1]}/", PAGES, cls.out)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def kinds(self, page, size):
+        return {f["kind"] for f in self.findings if f["page"] == page and f["size"] == size}
+
+    def test_overflowing_page_is_flagged_on_the_phone_only(self):
+        self.assertIn("h-overflow", self.kinds("overflow", "phone"))
+        self.assertIn("off-screen", self.kinds("overflow", "phone"))
+        self.assertNotIn("h-overflow", self.kinds("overflow", "desktop"))
+
+    def test_overlapping_text_images_and_console_errors(self):
+        k = self.kinds("overflow", "desktop")
+        self.assertIn("overlap", k)
+        self.assertIn("image", k)
+        self.assertIn("console-error", k)
+
+    def test_tiny_button_and_small_text(self):
+        f = [x for x in self.findings if x["page"] == "tiny"]
+        self.assertTrue(any(x["kind"] == "tap-target" and x["size"] == "phone" and "#tiny" in x["selector"] for x in f), f)
+        self.assertFalse(any(x["kind"] == "tap-target" and x["size"] == "desktop" for x in f))
+        self.assertTrue(any(x["kind"] == "small-text" and "#small" in x["selector"] for x in f), f)
+
+    def test_missing_viewport_meta_is_flagged_on_the_phone(self):
+        self.assertIn("viewport-meta", self.kinds("noviewport", "phone"))
+        self.assertNotIn("viewport-meta", self.kinds("clean", "phone"))
+
+    def test_failed_action_is_a_finding_and_still_shot(self):
+        self.assertIn("action-failed", self.kinds("badaction", "phone"))
+        self.assertIn(("badaction", "phone"), self.shots)
+
+    def test_clean_page_has_no_findings(self):
+        self.assertEqual([x for x in self.findings if x["page"] == "clean"], [])
+
+    def test_pictures_have_the_right_size(self):
+        from PIL import Image
+        self.assertEqual(Image.open(self.shots[("clean", "phone")]).width, 384 * 3)
+        self.assertEqual(Image.open(self.shots[("clean", "desktop")]).width, 1440)
+
+    def test_sheets_checks_md_and_zip(self):
+        from PIL import Image
+        made = shots.make_sheets(self.shots, self.findings, PAGES, self.out)
+        self.assertEqual({p.name for p in made}, {"sheet-phone.png", "sheet-desktop.png"})
+        for p in made:
+            self.assertLessEqual(max(Image.open(p).size), 2000)
+        (self.out / "checks.md").write_text(shots.checks_md("fx", self.findings, PAGES))
+        names = zipfile.ZipFile(shots.make_zip(self.out)).namelist()
+        self.assertIn("checks.md", names)
+        self.assertIn("clean-phone.png", names)
+        self.assertNotIn("checks.json", names)
+        self.assertIn("overflow", (self.out / "checks.md").read_text())
+
+
+class Layout(unittest.TestCase):
+    def test_many_tall_tiles_split_into_sheets_under_the_limit(self):
+        from PIL import Image
+        tiles = [Image.new("RGB", (280, 926), "white") for _ in range(30)]
+        sheets = shots.pack(tiles)
+        self.assertGreater(len(sheets), 1)
+        for s in sheets:
+            self.assertLessEqual(max(s.size), 2000)
+        self.assertEqual(sum(1 for _ in tiles), 30)
+
+    def test_tile_is_cut_and_labelled(self):
+        from PIL import Image
+        d = Path(tempfile.mkdtemp())
+        Image.new("RGB", (384, 5000), "red").save(d / "tall.png")
+        t = shots.tile(d / "tall.png", "x", 280, 900)
+        self.assertEqual(t.size, (280, 900 + shots.LABEL_H))
+
+    def test_readme_images_listing_and_matching(self):
+        from PIL import Image
+        d = Path(tempfile.mkdtemp())
+        (d / "docs/img").mkdir(parents=True)
+        for n in ("proj-inbox-390.png", "calendar.png", "gone.png"):
+            if n != "gone.png":
+                Image.new("RGB", (390, 800), "blue").save(d / "docs/img" / n)
+        (d / "README.md").write_text("# x\n![a](docs/img/proj-inbox-390.png) ![b](./docs/img/calendar.png)\n<img src=\"docs/img/proj-inbox-390.png\">\n"
+                                     "![c](docs/img/gone.png) ![web](https://example.com/x.png)\n")
+        imgs = shots.readme_images(d)
+        self.assertEqual(imgs, ["docs/img/proj-inbox-390.png", "docs/img/calendar.png"])
+        pages = [{"name": "inbox", "path": "/"}, {"name": "month", "path": "/m"}]
+        self.assertEqual(shots.match_page(imgs[0], pages, {}), "inbox")
+        self.assertIsNone(shots.match_page(imgs[1], pages, {}))
+        self.assertEqual(shots.match_page(imgs[1], pages, {"docs/img/calendar.png": "month"}), "month")
+
+    def test_compare_sheet(self):
+        from PIL import Image
+        d = Path(tempfile.mkdtemp())
+        (d / "docs").mkdir()
+        Image.new("RGB", (390, 800), "blue").save(d / "docs/inbox.png")
+        (d / "README.md").write_text("![a](docs/inbox.png)\n")
+        fresh = d / "inbox-phone.png"
+        Image.new("RGB", (1152, 2400), "green").save(fresh)
+        made, listing = shots.make_compare(d, [{"name": "inbox", "path": "/"}], {}, {("inbox", "phone"): fresh}, d)
+        self.assertEqual(listing, [("docs/inbox.png", "inbox")])
+        self.assertLessEqual(max(Image.open(made[0]).size), 2000)
+
+
+class Demo(unittest.TestCase):
+    def test_demo_command_gets_a_free_port(self):
+        p, base = shots.start_demo("exec python3 -m http.server $PORT --bind 127.0.0.1", 20)
+        try:
+            self.assertTrue(base.startswith("http://127.0.0.1:"))
+        finally:
+            shots.stop_demo(p)
+
+    def test_demo_that_never_listens_times_out(self):
+        with self.assertRaises(RuntimeError):
+            shots.start_demo("sleep 30", 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

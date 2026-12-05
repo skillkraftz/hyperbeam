@@ -9,3 +9,22 @@ test = "uv run --group dev pytest"
 version = "moneybeam version"
 help = "moneybeam help"
 # install and update are left out on purpose: both restart moneybeam.service.
+
+# `hyperbeam shots moneybeam`: live data is real money: the pictures stay in ~/.local/share/hyperbeam/shots, never in git or the README.
+# (a README refresh needs a demo command: moneybeam has scripts/demo_shot.py but no "serve the made-up data" command yet.)
+[shots]
+live_url = "http://127.0.0.1:3120"
+[shots.readme_images]
+"docs/img/calendar.png" = "calendar"
+"docs/img/calendar-dark.png" = "calendar"
+
+[[shots.pages]]
+name = "calendar"
+path = "/"
+[[shots.pages]]
+name = "add-bill"
+path = "/"
+actions = ["click:#addBill"]
+[[shots.pages]]
+name = "views"
+path = "/views"

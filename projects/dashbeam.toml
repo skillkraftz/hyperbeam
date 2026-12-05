@@ -2,3 +2,55 @@
 # (systemd starts it, not hyperbeam). install/update/restart come from the Makefile.
 path = "~/projects/dashbeam"
 port = 3140
+
+# `hyperbeam shots dashbeam`: the pages a person uses on the phone (query strings open a tab, the card modal, History, a sheet; see dashbeam's README).
+[shots]
+live_url = "http://127.0.0.1:3140"
+[shots.readme_images]
+"docs/img/dashbeam-inbox-390.png" = "inbox"
+"docs/img/dashbeam-card-390.png" = "card"
+"docs/img/dashbeam-history-390.png" = "history-sent"
+"docs/img/dashbeam-controls-390.png" = "controls"
+"docs/img/dashbeam-hud-idle-390.png" = "inbox"
+"docs/img/dashbeam-390.png" = "inbox"
+"docs/img/dashbeam-legend-history-390.png" = "legend"
+"docs/img/dashbeam-quest-tabs-390.png" = "goals"
+
+[[shots.pages]]
+name = "inbox"
+path = "/?tab=inbox"
+[[shots.pages]]
+name = "card"
+path = "/?tab=inbox&card=first"
+actions = ["wait:1500"]
+[[shots.pages]]
+name = "history-sent"
+path = "/?tab=inbox&hist=sent"
+[[shots.pages]]
+name = "history-closed"
+path = "/?tab=inbox&hist=closed"
+[[shots.pages]]
+name = "controls"
+path = "/?tab=controls"
+[[shots.pages]]
+name = "projects"
+path = "/?tab=projects"
+[[shots.pages]]
+name = "goals"
+path = "/?tab=goals"
+[[shots.pages]]
+name = "legend"
+path = "/?tab=goals&legend=1"
+actions = ["wait:2000"]
+[[shots.pages]]
+name = "sheet-block"
+path = "/?sheet=block"
+[[shots.pages]]
+name = "sheet-today"
+path = "/?sheet=today"
+[[shots.pages]]
+name = "sheet-week"
+path = "/?sheet=week"
+[[shots.pages]]
+name = "sheet-system"
+path = "/?sheet=system"

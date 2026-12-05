@@ -1,0 +1,77 @@
+# hyperbeam, part 'shots': `hyperbeam shots PROJECT`: phone and desktop pictures of a web project's pages with layout checks (the browser work is tools/shots/shots, run in the lab). Runs in the namespace of the `hyperbeam` script (see its loader): no imports of its own.
+SHOTS_DIR = DATA_DIR / "shots"
+
+
+def shots_spec(name, manifest, mode="live", readme=False):
+    """The JSON the tool gets, from a manifest's [shots] section: {project, base, pages, demo?, readme_images}. Raises ValueError with what to fix."""
+    sh = (manifest or {}).get("shots")
+    if not sh:
+        raise ValueError(f"{name}: no [shots] section in projects/{name}.toml (pages = [[shots.pages]] with name and path, live_url and/or demo)")
+    pages = []
+    for p in sh.get("pages", []):
+        if not isinstance(p, dict) or not p.get("name") or not str(p.get("path", "")).startswith("/"):
+            raise ValueError(f"{name}: every [[shots.pages]] needs a name and a path starting with /, got {p!r}")
+        pages.append({"name": str(p["name"]), "path": p["path"], "actions": [str(x) for x in p.get("actions", [])]})
+    if not pages:
+        raise ValueError(f"{name}: [shots] has no [[shots.pages]]")
+    if mode == "auto":
+        mode = "live" if sh.get("live_url") else "demo"
+    if mode == "live" and not sh.get("live_url"):
+        raise ValueError(f"{name}: [shots] has no live_url (use --demo, or add live_url)")
+    if mode == "demo" and not sh.get("demo"):
+        raise ValueError(f"{name}: [shots] has no demo command (a command that starts the app with made-up data on $PORT); use --live")
+    spec = {"project": name, "base": sh["live_url"] if mode == "live" else "demo", "mode": mode, "pages": pages, "readme_images": dict(sh.get("readme_images", {}))}
+    if mode == "demo":
+        spec["demo"] = sh["demo"]
+        spec["demo_timeout"] = int(sh.get("demo_timeout", 60))
+    return spec
+
+
+def shots_dest(name, now=None):
+    return SHOTS_DIR / name / time.strftime("%Y-%m-%d-%H%M", now or time.localtime())
+
+
+def cmd_shots(a):
+    """hyperbeam shots PROJECT [--live|--demo] [--zip] [--readme]: see CLAUDE.md / docs/REFERENCE.md. Output: ~/.local/share/hyperbeam/shots/PROJECT/DATE-TIME/ (+ `latest`)."""
+    name = a.project
+    man = load_manifests().get(name)
+    if man is None:
+        print(f"hyperbeam shots: no project {name} (hyperbeam scan lists them)", file=sys.stderr)
+        return 2
+    try:
+        spec = shots_spec(name, man, "demo" if a.demo else "live" if a.live else "auto", a.readme)
+    except ValueError as e:
+        print(f"hyperbeam shots: {e}", file=sys.stderr)
+        return 2
+    proj = Path(os.path.expanduser(man.get("path", f"{ROOT}/{name}")))
+    if not proj.is_dir():
+        print(f"hyperbeam shots: {proj} is not a folder", file=sys.stderr)
+        return 2
+    dest = shots_dest(name)
+    out_in_lab = f"{LAB_HOME}/shots-out/{name}/{dest.name}"
+    cmd = ["--", f"{LAB_HOME}/tools/shots/shots", "--spec", json.dumps(spec), "--out", out_in_lab]
+    cmd += ["--zip"] * bool(a.zip) + ["--readme"] * bool(a.readme)
+    ns = types.SimpleNamespace(action="run", dir=str(proj), name=name, why=f"shots {name} {spec['mode']}", fresh=False, timeout=a.timeout, cmd=cmd,
+                               collect=out_in_lab, collect_to=dest, quiet=False)
+    rc = cmd_lab(ns)
+    if rc or not dest.is_dir():
+        print(f"hyperbeam shots: the lab run failed (exit {rc}); nothing saved", file=sys.stderr)
+        return rc or 1
+    dest.chmod(0o700)
+    latest = dest.parent / "latest"
+    try:
+        if latest.is_symlink() or latest.exists():
+            latest.unlink()
+        latest.symlink_to(dest.name)
+    except OSError:
+        pass
+    n = len(json.loads((dest / "checks.json").read_text())) if (dest / "checks.json").is_file() else 0
+    print(f"\n{name}: {n} findings ({spec['mode']}). Folder: {dest}")
+    for p in sorted(dest.glob("sheet-*.png")) + sorted(dest.glob("readme-compare*.png")):
+        print(f"  {p}")
+    print(f"  {dest / 'checks.md'}")
+    if a.zip:
+        print(f"  {dest / 'screenshots.zip'}")
+    if spec["mode"] == "live":
+        print("(live data: these pictures stay in that folder, never in git or the project)")
+    return 0

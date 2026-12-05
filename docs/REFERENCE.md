@@ -19,7 +19,7 @@ One place per fact: CLAUDE.md keeps the rules and a map, `docs/SYSTEM.md` the pi
 - `info [NAME]` = `kk`: the project's URLs, one per line, discovered: Services (up/down), App (ports its session listens on), Tailscale, Docker (containers by compose `working_dir`), Supabase (URL values only, never keys), Vercel, Git (web URL), `.env` URL variables (passwords masked unless local), Extra (`[links]`), your open PRs (stale ones marked), and a PROBLEMS block first when something is red. NAME defaults to `$HB_PROJECT`.
 - `list`: numbered running sessions, most recent first, with port, up/down and Tailscale URL; a number switches or attaches. `phone`: the URL list, then attach to the most recently used session.
 - `context [NAME] [--print|--size|--full]`: a bundle for a web chat or a fresh Claude (RULES.md, CLAUDE.md, docs/DECISIONS.md, README, manifest, cheap git history). Clipboard (`wl-copy`) locally, `outbox/` over SSH. `copy-last [NAME] [--print]`: Claude's last answer (below; it was `report`, which now only says so). `reports [--since DATE] [--since-refactor] [NAME...]`: one row per worker report (date, project, task, branch, PR, commits, tokens in+cache creation / cache reads / output, API calls, active minutes from the transcript with gaps over 10 min removed, lab seconds from `lab-runs.jsonl` of that project inside the run's started-finished window) and a total; `--since-refactor` = after the last report whose task's first line matches refactor|cleanup|audit. `usage [--today|--week|--all]`. `align-facts [PATH]`: facts for ALIGN.md (visibility, docs layout, tests, compose files, `.env`, stale docs, which verbs the project provides itself).
-- `work`, `wait`, `send`, `close`, `status`: workers. `tidy [NAME] [--yes]`: merged branches and worktrees. `lab ...`, `tool ...`, `verify`, `shot`: below. `new NAME --cli|--web`: below. `refresh-prs`: below.
+- `work`, `wait`, `send`, `close`, `status`: workers. `tidy [NAME] [--yes]`: merged branches and worktrees. `lab ...`, `tool ...`, `verify`, `shot`, `shots`: below. `new NAME --cli|--web`: below. `refresh-prs`: below.
 - Internal (`_hooks`, `_save`, `_check`, `_wrapup`, `_entered`, `_right`, `_menu`, `_worker-report`, `_close-sidebar`...): called by tmux hooks, Claude hooks and the menu.
 
 ## Verbs, shims and `hyperbeam new`
@@ -102,6 +102,26 @@ One place per fact: CLAUDE.md keeps the rules and a map, `docs/SYSTEM.md` the pi
 
 ## Update and try
 `hyperbeam update` (the Update button on the hyperbeam row): refuses on uncommitted tracked changes in ~/projects/hyperbeam; `git fetch`, check out `main`, fast-forward to `origin/main` (the installed copy is always on main), print `old -> new` and the new commits; then the new script's `_update-finish`: `_hooks`, reload hyperbeam.conf and the status hints, link `kk`, restart the menus (SIGUSR1 to the pids in `menus/`; they exit 75 and their loop restarts them), and offer to restart idle Claude panes with `claude --continue` (`--yes` skips the question; working ones are left alone). `try BRANCH` is the same with that branch; `update` returns to main. Tests use `HB_SETTINGS` and a scratch clone.
+
+## Web pictures: `hyperbeam shots` (`hb/shots.py`, `tools/shots/shots`)
+`hyperbeam shots PROJECT [--live|--demo] [--zip] [--readme] [--timeout S]`: headless Chromium (playwright, in the lab, which shares the machine's network so it reaches the running service) opens every page of the project's `[shots]` section at **phone** (384x824, DPR 3, mobile UA, touch) and **desktop** (1440x900) and takes full-page PNGs. Output: `~/.local/share/hyperbeam/shots/PROJECT/YYYY-MM-DD-HHMM/` (+ `latest`), never in git or the project (`--live` shows real data, money included; the lab keeps only the latest run per project and replaces it on the next one). It prints the folder and the sheets.
+- Files: `<page>-<phone|desktop>.png`; `sheet-phone.png`, `sheet-desktop.png` (labelled thumbnails with the finding count, tall pages cut: both sides <= 2000 px, more sheets as `-2`, `-3`); `checks.json` and `checks.md`; with `--zip` `screenshots.zip` (PNGs + checks.md); with `--readme` `readme-compare.png` (each README image left, the fresh shot of its page right; `readme-images.txt` lists the images and the page each maps to).
+- Checks (each finding: page, size, kind, selector, why; at most 8 per kind per page and size): `h-overflow` (page scrolls sideways), `off-screen` (element past the right edge, not in a scroller), `overlap` (text boxes of different elements covering each other; text under a full-screen modal and fixed bars are ignored), `tap-target` (phone, < 40 px), `small-text` (< 12 px), `image` (no width/height, or did not load), `viewport-meta` (phone, no `<meta name=viewport>`), `console-error` (console errors, exceptions, failed requests), `action-failed`, `page-failed`. They are a hint list for a person or a vision model looking at the sheets, not a verdict.
+- `--live` uses `live_url`; `--demo` starts the manifest's `demo` command with `$PORT` set to a free port (timeout `demo_timeout`, default 60 s; stopped at the end), for pictures that may go into a README. Neither is a default for the other: with both in the manifest, `--live` is the default.
+- Manifest (`projects/<name>.toml`, in this repo):
+```toml
+[shots]
+live_url = "http://127.0.0.1:3140"       # the running service
+demo = "uv run myapp demo --port $PORT"  # optional: the app with made-up data; $PORT is free
+demo_timeout = 60
+[shots.readme_images]                    # optional: README image -> page name (else the page whose name is in the file name)
+"docs/img/inbox.png" = "inbox"
+[[shots.pages]]
+name = "inbox"
+path = "/?tab=inbox"                     # starts with /
+actions = ["click:#addBill", "wait:500"] # optional, before the picture: click:SELECTOR | wait:MS
+```
+- Not done: pages behind a login (planbeam's Vikunja views): the lab's run log records the command line, so a password cannot be passed that way. No manifest has a `demo` yet (the apps have no "serve made-up data" command; moneybeam's `scripts/demo_shot.py` makes its own).
 
 ## Manifest format
 `projects/<name>.toml` in this repo, never in the project; written by an ONBOARDING worker. `port` is optional (no port: no `PORT`/`HB_PORT`); ports start at 3100 and never repeat across manifests.

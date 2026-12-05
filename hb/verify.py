@@ -308,9 +308,9 @@ def cmd_shot(a):
     return cmd_lab(ns)
 
 
-def cmd_lab_collect(name_dest, src_in_lab):
+def cmd_lab_collect(name_dest, src_in_lab, dest=None):
     """Bring a folder the lab made back to the user: rsync as hblab (read) into a folder of the user's (write). -> (dest, number of files) or None."""
-    dest = Path.home() / ".cache/hyperbeam-shots" / time.strftime("%Y%m%d-%H%M%S")
+    dest = Path(dest) if dest else Path.home() / ".cache/hyperbeam-shots" / time.strftime("%Y%m%d-%H%M%S")
     dest.mkdir(parents=True, exist_ok=True)
     r = subprocess.run(["rsync", "-a", "-e", str(HERE / "lab/sudo-hblab"), f"lab:{src_in_lab}/", f"{dest}/"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if r.returncode:
