@@ -345,6 +345,9 @@ def make_compare(project_dir, pages, mapping, shots, out):
         f = shots.get((name, size)) if name else None
         right = tile(f, f"now: {name} ({size})", w, 700) if f else tile_text(f"no page matches {Path(img).name}", w)
         rows.append((left, right))
+    for img, name in mapping.items():      # mapped but not there (README rewritten, file deleted): say so
+        if not (Path(project_dir) / img).is_file():
+            listing.append((img, f"(MISSING: file not in the repo; mapped to {name})"))
     made = []
     flat = []
     for l, r in rows:                      # one tile per pair, so a pair never splits across sheets

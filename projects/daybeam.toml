@@ -13,6 +13,9 @@ help = "uv run daybeam help"
 [shots]
 live_url = "http://127.0.0.1:3110"
 [shots.readme_images]
+"docs/img/web-phone-remote.png" = "remote"
+"docs/img/web-phone-now.png" = "now"
+"docs/img/web-phone-tabs.png" = "remote"
 "docs/img/web-phone-day.png" = "day"
 "docs/img/web-desktop-day.png" = "day"
 
