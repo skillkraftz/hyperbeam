@@ -25,6 +25,8 @@
 - Work on a branch per task. Commit, push, open a PR. End the PR description with a short
   manual test checklist. Don't merge unless the user says so.
 - If you change user-facing behaviour, update the README in the same PR.
+- UI changes: before/after pictures at phone width (384 px) and desktop if it changed, made-up data only, embedded in the PR description with commit-SHA URLs
+  (`https://raw.githubusercontent.com/OWNER/REPO/<commit sha>/docs/img/x.png`), never a branch name: branches are deleted on merge.
 - Final message: branch, PR URL, what changed, what you tested and how, what's untested, what
   the user should test.
 - Notes about problems the user must handle (e.g. a leaked key and how to rotate it) go in
