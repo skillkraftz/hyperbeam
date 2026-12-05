@@ -10,3 +10,15 @@ name = "vikunja"
 cmd = "docker compose up"
 ready_port = 3130
 stop = "docker compose stop"
+
+# `hyperbeam shots planbeam`: only what shows without a login (planbeam's layer is the nginx branding in proxy/, the rest is Vikunja's).
+# Vikunja's own views (Kanban, List, Overview, a task) need a login the tool cannot do yet.
+[shots]
+live_url = "http://127.0.0.1:3130"
+
+[[shots.pages]]
+name = "login"
+path = "/login"
+[[shots.pages]]
+name = "home-redirect"
+path = "/"

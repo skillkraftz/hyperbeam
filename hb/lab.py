@@ -628,7 +628,7 @@ def cmd_lab(a):
     lab_log_run(name, src, cmd, a.why or "", time.time() - t0, rc, tail)
     if getattr(a, "collect", None):                       # --collect PATH: bring what the run made back to ~/.cache/hyperbeam-shots/<time>/
         path = a.collect if a.collect.startswith("/") else f"{dest}/{a.collect}"
-        got = cmd_lab_collect(name, path)
+        got = cmd_lab_collect(name, path, getattr(a, "collect_to", None))
         if got:
             print(f"(lab: collected {got[1]} files from {path} to {home_rel(got[0])})", file=sys.stderr)
     if rc == 124:

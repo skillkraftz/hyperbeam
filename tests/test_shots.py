@@ -1,0 +1,106 @@
+"""`hyperbeam shots`: the manifest's [shots] section, the spec and the lab command, the output folder and `latest`. (The browser part has its own test: tools/shots/test.)"""
+import io
+import contextlib
+import json
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from common import HERE, hb
+
+MAN = {"path": "/tmp", "shots": {"live_url": "http://127.0.0.1:3140", "demo": "run-demo --port $PORT", "readme_images": {"docs/a.png": "inbox"},
+                                 "pages": [{"name": "inbox", "path": "/?tab=inbox"}, {"name": "card", "path": "/?card=first", "actions": ["wait:500"]}]}}
+
+
+class Spec(unittest.TestCase):
+    def test_live_and_demo(self):
+        s = hb.shots_spec("p", MAN, "live")
+        self.assertEqual((s["base"], s["mode"], len(s["pages"]), s["pages"][1]["actions"]), ("http://127.0.0.1:3140", "live", 2, ["wait:500"]))
+        self.assertEqual(s["readme_images"], {"docs/a.png": "inbox"})
+        d = hb.shots_spec("p", MAN, "demo")
+        self.assertEqual((d["base"], d["demo"]), ("demo", "run-demo --port $PORT"))
+        self.assertEqual(hb.shots_spec("p", MAN, "auto")["mode"], "live")
+
+    def test_auto_without_live_url_is_demo(self):
+        m = {"shots": {k: v for k, v in MAN["shots"].items() if k != "live_url"}}
+        self.assertEqual(hb.shots_spec("p", m, "auto")["mode"], "demo")
+
+    def test_errors_say_what_to_fix(self):
+        for man, mode, word in [({}, "live", "[shots]"), ({"shots": {"pages": [{"name": "a", "path": "/"}]}}, "live", "live_url"),
+                                ({"shots": {"live_url": "u", "pages": [{"name": "a", "path": "/"}]}}, "demo", "demo command"),
+                                ({"shots": {"live_url": "u", "pages": [{"name": "a", "path": "x"}]}}, "live", "path"),
+                                ({"shots": {"live_url": "u"}}, "live", "no [[shots.pages]]")]:
+            with self.assertRaises(ValueError) as c:
+                hb.shots_spec("p", man, mode)
+            self.assertIn(word, str(c.exception))
+
+    def test_the_four_real_manifests(self):
+        import tomllib
+        for n in ("dashbeam", "daybeam", "moneybeam", "planbeam"):
+            m = tomllib.loads((HERE / "projects" / f"{n}.toml").read_text())
+            s = hb.shots_spec(n, m, "live")
+            self.assertTrue(s["base"].startswith("http://127.0.0.1:" + str(m["port"])), n)
+            names = [p["name"] for p in s["pages"]]
+            self.assertEqual(len(names), len(set(names)), n)
+            self.assertTrue(set(s["readme_images"].values()) <= set(names), n)
+
+
+class Command(unittest.TestCase):
+    def run_cmd(self):
+        d = Path(tempfile.mkdtemp())
+        seen = {}
+
+        def fake_lab(ns):                        # what the lab would do: run the tool, then collect into collect_to
+            seen["ns"] = ns
+            to = Path(ns.collect_to)
+            to.mkdir(parents=True)
+            (to / "checks.json").write_text(json.dumps([{"page": "inbox"}] * 3))
+            (to / "sheet-phone.png").write_bytes(b"x")
+            (to / "checks.md").write_text("x")
+            return 0
+        a = types.SimpleNamespace(project="p", live=False, demo=False, zip=False, readme=False, timeout=600)
+        out = io.StringIO()
+        with mock.patch.object(hb, "SHOTS_DIR", d), mock.patch.object(hb, "cmd_lab", fake_lab), mock.patch.object(hb, "load_manifests", lambda: {"p": MAN}), contextlib.redirect_stdout(out):
+            rc = hb.cmd_shots(a)
+        return rc, seen.get("ns"), out.getvalue(), d
+
+    def test_runs_the_tool_in_the_lab_and_saves_outside_the_project(self):
+        rc, ns, out, d = self.run_cmd()
+        self.assertEqual(rc, 0)
+        self.assertEqual(ns.dir, "/tmp")
+        self.assertIn("/tools/shots/shots", ns.cmd[1])
+        self.assertEqual(json.loads(ns.cmd[3])["base"], "http://127.0.0.1:3140")
+        dest = Path(ns.collect_to)
+        self.assertEqual(dest.parent, d / "p")
+        self.assertTrue((d / "p" / "latest").is_symlink())
+        self.assertEqual((d / "p" / "latest").resolve(), dest.resolve())
+        self.assertIn("3 findings", out)
+        self.assertIn("sheet-phone.png", out)
+        self.assertIn("live data", out)
+
+    def test_flags_reach_the_tool(self):
+        d = Path(tempfile.mkdtemp())
+        a = types.SimpleNamespace(project="p", live=False, demo=True, zip=True, readme=True, timeout=600)
+        cap = {}
+        with mock.patch.object(hb, "SHOTS_DIR", d), mock.patch.object(hb, "cmd_lab", lambda ns: cap.update(ns=ns) or 1), mock.patch.object(hb, "load_manifests", lambda: {"p": MAN}), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rc = hb.cmd_shots(a)
+        self.assertEqual(rc, 1)                                  # the lab failed: nothing saved
+        self.assertIn("--zip", cap["ns"].cmd)
+        self.assertIn("--readme", cap["ns"].cmd)
+        self.assertEqual(json.loads(cap["ns"].cmd[3])["base"], "demo")
+
+    def test_unknown_project_and_missing_section(self):
+        a = types.SimpleNamespace(project="nope", live=False, demo=False, zip=False, readme=False, timeout=1)
+        err = io.StringIO()
+        with mock.patch.object(hb, "load_manifests", lambda: {"p": {"path": "/tmp"}}), contextlib.redirect_stderr(err):
+            self.assertEqual(hb.cmd_shots(a), 2)
+            a.project = "p"
+            self.assertEqual(hb.cmd_shots(a), 2)
+        self.assertIn("no [shots] section", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

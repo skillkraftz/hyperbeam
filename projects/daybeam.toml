@@ -8,3 +8,29 @@ port = 3110
 test = "uv run pytest -q"
 version = "uv run daybeam version"
 help = "uv run daybeam help"
+
+# `hyperbeam shots daybeam`: the six tabs (the hash picks the tab; the phone opens Remote first).
+[shots]
+live_url = "http://127.0.0.1:3110"
+[shots.readme_images]
+"docs/img/web-phone-day.png" = "day"
+"docs/img/web-desktop-day.png" = "day"
+
+[[shots.pages]]
+name = "remote"
+path = "/#remote"
+[[shots.pages]]
+name = "now"
+path = "/#now"
+[[shots.pages]]
+name = "day"
+path = "/#day"
+[[shots.pages]]
+name = "week"
+path = "/#week"
+[[shots.pages]]
+name = "playlists"
+path = "/#playlists"
+[[shots.pages]]
+name = "lights"
+path = "/#lights"
