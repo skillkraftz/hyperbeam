@@ -73,7 +73,7 @@ class Command(unittest.TestCase):
             to = Path(ns.collect_to)
             to.mkdir(parents=True)
             (to / "checks.json").write_text(json.dumps([{"page": "inbox"}] * 3))
-            (to / "sheet-phone.png").write_bytes(b"x")
+            (to / "sheet-phone-390.png").write_bytes(b"x")
             (to / "checks.md").write_text("x")
             return 0
         a = types.SimpleNamespace(project="p", live=False, demo=False, zip=False, readme=False, timeout=600)
@@ -93,7 +93,7 @@ class Command(unittest.TestCase):
         self.assertTrue((d / "p" / "latest").is_symlink())
         self.assertEqual((d / "p" / "latest").resolve(), dest.resolve())
         self.assertIn("3 findings", out)
-        self.assertIn("sheet-phone.png", out)
+        self.assertIn("sheet-phone-390.png", out)
         self.assertIn("live data", out)
 
     def test_flags_reach_the_tool(self):
@@ -107,6 +107,16 @@ class Command(unittest.TestCase):
         self.assertIn("--zip", cap["ns"].cmd)
         self.assertIn("--readme", cap["ns"].cmd)
         self.assertEqual(json.loads(cap["ns"].cmd[3])["base"], "demo")
+
+    def test_phone_widths_from_manifest_and_flag(self):
+        man = {"shots": {"live_url": "u", "pages": [{"name": "a", "path": "/"}]}}
+        self.assertNotIn("phone_widths", hb.shots_spec("p", man, "live"))                       # the tool's default
+        man["shots"]["phone_widths"] = [390]
+        self.assertEqual(hb.shots_spec("p", man, "live")["phone_widths"], [390])
+        self.assertEqual(hb.shots_spec("p", man, "live", widths=[360, 390])["phone_widths"], [360, 390])
+        man["shots"]["phone_widths"] = "390"
+        with self.assertRaises(ValueError):
+            hb.shots_spec("p", man, "live")
 
     def test_dir_must_be_a_worktree_of_the_project(self):
         import subprocess
