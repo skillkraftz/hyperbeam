@@ -84,6 +84,17 @@ CHECKS_JS = r"""
   const layers = vis.filter(e => { const r = e.getBoundingClientRect(), p = getComputedStyle(e).position; return (p === 'fixed' || p === 'absolute') && r.width >= vw * 0.6 && r.height >= innerHeight * 0.6 && !e.matches('body, html'); });
   // an open modal <dialog> (its backdrop covers the page) counts as such a layer, whatever its size
   for (const d of document.querySelectorAll('dialog')) { let m = false; try { m = d.matches(':modal'); } catch (_) {} if (m && visible(d)) layers.push(d); }
+  // only the visible part of a text box counts: cut it to every ancestor that clips (overflow hidden/clip/auto/scroll, which line-clamp needs too)
+  const visiblePart = (r, el) => {
+    let l = r.left, t = r.top, rt = r.right, b = r.bottom;
+    for (let p = el; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const cs = getComputedStyle(p), pr = p.getBoundingClientRect();
+      if (cs.overflowX !== 'visible') { l = Math.max(l, pr.left); rt = Math.min(rt, pr.right); }
+      if (cs.overflowY !== 'visible') { t = Math.max(t, pr.top); b = Math.min(b, pr.bottom); }
+      if (rt <= l || b <= t) return null;
+    }
+    return {left: l, top: t, right: rt, bottom: b, width: rt - l, height: b - t};
+  };
   const boxes = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let t; (t = walker.nextNode());) {
@@ -91,7 +102,7 @@ CHECKS_JS = r"""
     const dt = t.parentElement.closest('details:not([open])'); if (dt && !t.parentElement.closest('summary')) continue;   // folded away
     if (layers.length && !layers.some(l => l.contains(t.parentElement))) continue;
     const rg = document.createRange(); rg.selectNodeContents(t);
-    for (const r of rg.getClientRects()) if (r.width > 4 && r.height > 4) boxes.push({r, el: t.parentElement, text: t.textContent.trim().slice(0, 24)});
+    for (const r0 of rg.getClientRects()) { const r = visiblePart(r0, t.parentElement); if (r && r.width > 4 && r.height > 4) boxes.push({r, el: t.parentElement, text: t.textContent.trim().slice(0, 24)}); }
     if (boxes.length > 1500) break;
   }
   n = 0;

@@ -11,7 +11,7 @@ loader.exec_module(shots)
 
 PAGES = [{"name": "overflow", "path": "/overflow.html"}, {"name": "tiny", "path": "/tiny.html"}, {"name": "clean", "path": "/clean.html"}, {"name": "noviewport", "path": "/noviewport.html"},
          {"name": "badaction", "path": "/clean.html", "actions": ["click:#nope"]},
-         {"name": "modal", "path": "/modal.html"}]
+         {"name": "modal", "path": "/modal.html"}, {"name": "clamped", "path": "/clamped.html"}, {"name": "unclamped", "path": "/unclamped.html"}]
 
 
 class Quiet(SimpleHTTPRequestHandler):
@@ -51,6 +51,11 @@ class Browser(unittest.TestCase):
         self.assertNotIn("overlap", self.kinds("modal", "phone"))
         self.assertNotIn("overlap", self.kinds("modal", "desktop"))
         self.assertNotIn("small-text", self.kinds("modal", "phone"))
+
+    def test_text_clipped_by_line_clamp_or_overflow_is_not_an_overlap(self):
+        self.assertNotIn("overlap", self.kinds("clamped", "phone"))
+        self.assertNotIn("overlap", self.kinds("clamped", "desktop"))
+        self.assertIn("overlap", self.kinds("unclamped", "desktop"))   # the same page without the clipping still overlaps
 
     def test_tiny_button_and_small_text(self):
         f = [x for x in self.findings if x["page"] == "tiny"]

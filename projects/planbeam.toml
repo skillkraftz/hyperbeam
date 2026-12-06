@@ -11,14 +11,490 @@ cmd = "docker compose up"
 ready_port = 3130
 stop = "docker compose stop"
 
-# `hyperbeam shots planbeam`: only what shows without a login (planbeam's layer is the nginx branding in proxy/, the rest is Vikunja's).
-# Vikunja's own views (Kanban, List, Overview, a task) need a login the tool cannot do yet.
+# `hyperbeam shots planbeam`: live shows only what needs no login (planbeam's layer is the nginx branding in proxy/, the rest is Vikunja's).
+# `--demo` runs `uv run planbeam demo` (the real Vikunja on made-up data, logged in) and shoots every surface; /demo/NAME paths are its short URLs
+# (`uv run planbeam demo --list`), ?demo=anon/down/a2hs are its states. Pages marked demo_only need that data.
 [shots]
 live_url = "http://127.0.0.1:3130"
+demo = "uv run planbeam demo"
+demo_timeout = 240
 
 [[shots.pages]]
 name = "login"
 path = "/login"
+live_only = true
 [[shots.pages]]
 name = "home-redirect"
 path = "/"
+live_only = true
+
+[[shots.pages]]
+name = "home"
+path = "/demo/home"
+demo_only = true
+
+[[shots.pages]]
+name = "home-menu"
+path = "/demo/home"
+actions = ["click:.menu-show-button", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "home-install-bar"
+path = "/demo/home?demo=a2hs"
+actions = ["wait:800"]
+demo_only = true
+
+[[shots.pages]]
+name = "home-server-down"
+path = "/demo/home?demo=down"
+actions = ["wait:1500"]
+demo_only = true
+
+[[shots.pages]]
+name = "login-anon"
+path = "/login?demo=anon"
+demo_only = true
+
+[[shots.pages]]
+name = "register"
+path = "/register?demo=anon"
+demo_only = true
+
+[[shots.pages]]
+name = "password-reset"
+path = "/get-password-reset?demo=anon"
+demo_only = true
+
+[[shots.pages]]
+name = "not-found"
+path = "/this-page-does-not-exist"
+demo_only = true
+
+[[shots.pages]]
+name = "upcoming"
+path = "/tasks/by/upcoming"
+demo_only = true
+
+[[shots.pages]]
+name = "projects"
+path = "/projects"
+demo_only = true
+
+[[shots.pages]]
+name = "projects-archived"
+path = "/projects"
+actions = ["click:text=Show archived", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "projects-new"
+path = "/projects/new"
+demo_only = true
+
+[[shots.pages]]
+name = "labels"
+path = "/labels"
+demo_only = true
+
+[[shots.pages]]
+name = "labels-new"
+path = "/labels/new"
+demo_only = true
+
+[[shots.pages]]
+name = "labels-edit"
+path = "/labels"
+actions = ["click:.labels-list .tag >> nth=0", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "teams"
+path = "/teams"
+demo_only = true
+
+[[shots.pages]]
+name = "teams-new"
+path = "/teams/new"
+demo_only = true
+
+[[shots.pages]]
+name = "team-edit"
+path = "/demo/team"
+demo_only = true
+
+[[shots.pages]]
+name = "trash"
+path = "/trash"
+demo_only = true
+
+[[shots.pages]]
+name = "filters-new"
+path = "/filters/new"
+demo_only = true
+
+[[shots.pages]]
+name = "filter-edit"
+path = "/demo/filter"
+actions = ["wait:300"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-kanban"
+path = "/demo/life-kanban"
+demo_only = true
+
+[[shots.pages]]
+name = "life-kanban-card"
+path = "/demo/life-kanban"
+actions = ["click:text=Water the plants", "wait:1000"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-kanban-long-card"
+path = "/demo/life-kanban"
+actions = ["click:text=Work out whether", "wait:1000"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-kanban-bucket-menu"
+path = "/demo/life-kanban"
+actions = ["click:button[aria-label='Bucket options'] >> nth=0", "wait:400"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-kanban-add-task"
+path = "/demo/life-kanban"
+actions = ["click:button:has-text('Add another task') >> nth=0", "wait:400"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-kanban-filters"
+path = "/demo/life-kanban"
+actions = ["click:button:has-text('Filters')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-list"
+path = "/demo/life-list"
+demo_only = true
+
+[[shots.pages]]
+name = "life-list-filters"
+path = "/demo/life-list"
+actions = ["click:button:has-text('Filters')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-list-project-menu"
+path = "/demo/life-list"
+actions = ["click:button.project-title-button >> nth=0", "wait:400"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-gantt"
+path = "/demo/life-gantt"
+actions = ["wait:800"]
+demo_only = true
+
+[[shots.pages]]
+name = "life-table"
+path = "/demo/life-table"
+demo_only = true
+
+[[shots.pages]]
+name = "life-table-columns"
+path = "/demo/life-table"
+actions = ["click:button:has-text('Columns')", "wait:400"]
+demo_only = true
+
+[[shots.pages]]
+name = "ideas-kanban"
+path = "/demo/ideas-kanban"
+demo_only = true
+
+[[shots.pages]]
+name = "shed-kanban"
+path = "/demo/shed-kanban"
+demo_only = true
+
+[[shots.pages]]
+name = "shed-list"
+path = "/demo/shed-list"
+demo_only = true
+
+[[shots.pages]]
+name = "permits-list"
+path = "/demo/permits-list"
+demo_only = true
+
+[[shots.pages]]
+name = "tax-list"
+path = "/demo/tax-list"
+demo_only = true
+
+[[shots.pages]]
+name = "empty-project"
+path = "/demo/empty-project"
+demo_only = true
+
+[[shots.pages]]
+name = "archived-project"
+path = "/demo/archived-project"
+demo_only = true
+
+[[shots.pages]]
+name = "saved-filter"
+path = "/demo/filter"
+demo_only = true
+
+[[shots.pages]]
+name = "quick-actions"
+path = "/demo/life-kanban"
+actions = ["click:button.trigger-button >> nth=0", "wait:600"]
+demo_only = true
+
+[[shots.pages]]
+name = "notifications"
+path = "/demo/home"
+actions = ["click:button.trigger-button:has-text('Notifications')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "user-menu"
+path = "/demo/home"
+actions = ["click:button.username-dropdown-trigger", "wait:400"]
+demo_only = true
+
+[[shots.pages]]
+name = "sidebar-project-menu"
+path = "/demo/home"
+actions = ["click:button.menu-list-dropdown-trigger >> nth=2", "wait:400"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-rich"
+path = "/demo/task-rich"
+demo_only = true
+
+[[shots.pages]]
+name = "task-long"
+path = "/demo/task-long"
+demo_only = true
+
+[[shots.pages]]
+name = "task-plain"
+path = "/demo/task-plain"
+demo_only = true
+
+[[shots.pages]]
+name = "task-done"
+path = "/demo/task-done"
+demo_only = true
+
+[[shots.pages]]
+name = "task-due-date"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('SET DUE DATE')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-labels"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('ADD LABELS')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-assign"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('ASSIGN TO USER')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-priority"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('SET PRIORITY')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-progress"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('SET PROGRESS')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-color"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('SET COLOR')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-relation"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('ADD RELATION')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-move"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('MOVE')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-reminders"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('SET REMINDERS')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-repeat"
+path = "/demo/task-plain"
+actions = ["click:button:has-text('SET REPEATING INTERVAL')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-delete"
+path = "/demo/task-throwaway"
+actions = ["click:button:has-text('Delete')", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-shortcuts"
+path = "/demo/task-plain"
+actions = ["click:button.keyboard-shortcuts-button", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "task-comment-reply"
+path = "/demo/task-rich"
+actions = ["click:button:has-text('Reply') >> nth=0", "wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "settings-edit"
+path = "/demo/settings-edit"
+actions = ["wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "settings-share"
+path = "/demo/settings-share"
+actions = ["wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "settings-views"
+path = "/demo/settings-views"
+actions = ["wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "settings-duplicate"
+path = "/demo/settings-duplicate"
+actions = ["wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "settings-archive"
+path = "/demo/settings-archive"
+actions = ["wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "settings-delete"
+path = "/demo/settings-delete"
+actions = ["wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "settings-background"
+path = "/demo/settings-background"
+actions = ["wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "settings-webhooks"
+path = "/demo/settings-webhooks"
+actions = ["wait:500"]
+demo_only = true
+
+[[shots.pages]]
+name = "user-general"
+path = "/user/settings/general"
+demo_only = true
+
+[[shots.pages]]
+name = "user-avatar"
+path = "/user/settings/avatar"
+demo_only = true
+
+[[shots.pages]]
+name = "user-password"
+path = "/user/settings/password-update"
+demo_only = true
+
+[[shots.pages]]
+name = "user-email-update"
+path = "/user/settings/email-update"
+demo_only = true
+
+[[shots.pages]]
+name = "user-totp"
+path = "/user/settings/totp"
+demo_only = true
+
+[[shots.pages]]
+name = "user-caldav"
+path = "/user/settings/caldav"
+demo_only = true
+
+[[shots.pages]]
+name = "user-api-tokens"
+path = "/user/settings/api-tokens"
+demo_only = true
+
+[[shots.pages]]
+name = "user-data-export"
+path = "/user/settings/data-export"
+demo_only = true
+
+[[shots.pages]]
+name = "user-deletion"
+path = "/user/settings/deletion"
+demo_only = true
+
+[[shots.pages]]
+name = "user-migrate"
+path = "/user/settings/general"
+actions = ["click:text=\"Import from other services\"", "wait:600"]
+demo_only = true
+
+[[shots.pages]]
+name = "user-mcp"
+path = "/user/settings/general"
+actions = ["click:text=\"MCP\"", "wait:600"]
+demo_only = true
+
+[[shots.pages]]
+name = "user-atom-feed"
+path = "/user/settings/general"
+actions = ["click:text=\"Atom Feed\"", "wait:600"]
+demo_only = true
+
+[[shots.pages]]
+name = "user-sessions"
+path = "/user/settings/general"
+actions = ["click:text=\"Sessions\"", "wait:600"]
+demo_only = true
+
+[[shots.pages]]
+name = "user-webhooks"
+path = "/user/settings/general"
+actions = ["click:text=\"Webhook Notifications\"", "wait:600"]
+demo_only = true
+
+[[shots.pages]]
+name = "user-bot-users"
+path = "/user/settings/general"
+actions = ["click:text=\"Bot Users\"", "wait:600"]
+demo_only = true
