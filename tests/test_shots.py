@@ -1,5 +1,6 @@
 """`hyperbeam shots`: the manifest's [shots] section, the spec and the lab command, the output folder and `latest`. (The browser part has its own test: tools/shots/test.)"""
 import io
+import os
 import contextlib
 import json
 import tempfile
@@ -95,6 +96,21 @@ class Command(unittest.TestCase):
         self.assertIn("3 findings", out)
         self.assertIn("sheet-phone-390.png", out)
         self.assertIn("live data", out)
+
+    def test_failed_run_leaves_no_folder_and_keeps_latest(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "p" / "2020-01-01-0000-1").mkdir(parents=True)
+        (d / "p" / "latest").symlink_to("2020-01-01-0000-1")
+        a = types.SimpleNamespace(project="p", live=False, demo=False, zip=False, readme=False, timeout=600)
+
+        def partial_lab(ns):                     # collected something, then failed
+            Path(ns.collect_to).mkdir(parents=True)
+            return 1
+        with mock.patch.object(hb, "SHOTS_DIR", d), mock.patch.object(hb, "cmd_lab", partial_lab), mock.patch.object(hb, "load_manifests", lambda: {"p": MAN}), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(hb.cmd_shots(a), 1)
+        self.assertEqual(sorted(x.name for x in (d / "p").iterdir()), ["2020-01-01-0000-1", "latest"])
+        self.assertEqual(os.readlink(d / "p" / "latest"), "2020-01-01-0000-1")
 
     def test_flags_reach_the_tool(self):
         d = Path(tempfile.mkdtemp())

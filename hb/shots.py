@@ -36,7 +36,8 @@ def shots_spec(name, manifest, mode="live", readme=False, widths=None):
 
 
 def shots_dest(name, now=None):
-    return SHOTS_DIR / name / time.strftime("%Y-%m-%d-%H%M", now or time.localtime())
+    """A folder of its own per run (the pid keeps two runs in the same minute apart)."""
+    return SHOTS_DIR / name / (time.strftime("%Y-%m-%d-%H%M", now or time.localtime()) + f"-{os.getpid()}")
 
 
 def worktree_of(proj, path):
@@ -81,7 +82,8 @@ def cmd_shots(a):
     ns = types.SimpleNamespace(action="run", dir=str(proj), name=name, why=f"shots {name} {spec['mode']}", fresh=False, timeout=a.timeout, cmd=cmd,
                                collect=out_in_lab, collect_to=dest, quiet=False)
     rc = cmd_lab(ns)
-    if rc or not dest.is_dir():
+    if rc or not (dest / "checks.md").is_file():
+        shutil.rmtree(dest, ignore_errors=True)  # no partial folder left behind, `latest` stays where it was
         print(f"hyperbeam shots: the lab run failed (exit {rc}); nothing saved", file=sys.stderr)
         return rc or 1
     dest.chmod(0o700)

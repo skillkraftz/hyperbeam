@@ -11,7 +11,7 @@ JSON: {"project", "base" (the url, or "demo" to start the command), "pages": [{"
        "phone_widths": [390, 360], "demo": "command with $PORT", "demo_timeout": 60, "readme_images": {"docs/img/x.png": "page name"}, "readme_dir": "."}
 Output in DIR: <page>-<size>.png (size: phone-390, phone-360, desktop), checks.json, checks.md, sheet-phone-390.png, sheet-phone-360.png, sheet-desktop.png (more sheets as -2, -3 when needed), screenshots.zip, readme-compare.png.
 """
-import argparse, json, os, re, signal, socket, subprocess, sys, time, zipfile
+import argparse, fcntl, json, os, re, signal, socket, subprocess, sys, time, zipfile
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -28,6 +28,8 @@ def sizes(widths=PHONE_WIDTHS):
 
 def kind(size):
     return "phone" if size.startswith("phone") else "desktop"
+LOCK = ".lock"           # held (flock) by a running run on its own folder
+OLD_AFTER = 2 * 3600     # seconds: a sibling folder is cleared only when older than this and not locked
 MARKER = ".shots-out"     # in every output folder the tool made: only folders with it are ever cleared
 MAX_SHEET = 2000         # px, the long side of any sheet
 TILE = {"phone": (280, 900), "desktop": (640, 400)}      # tile image width, max height of the picture part (the rest is cut off)
@@ -463,6 +465,21 @@ def stop_demo(p):
             pass
 
 
+def clear_old(out):
+    """The lab keeps recent runs' pictures (they may show real data) and clears only old ones: sibling folders this tool made (MARKER), older than OLD_AFTER, not locked by a running run."""
+    for old in out.parent.iterdir():
+        if not old.is_dir() or old.is_symlink() or old == out or not (old / MARKER).is_file():
+            continue
+        if time.time() - old.stat().st_mtime < OLD_AFTER:
+            continue
+        try:
+            with open(old / LOCK, "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                subprocess.run(["rm", "-rf", "--", str(old)])
+        except OSError:
+            pass                                 # in use (or gone): leave it
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="shots")
     ap.add_argument("--spec", required=True)
@@ -475,12 +492,11 @@ def main(argv=None):
     out = Path(a.out)
     if out.exists() and not (out / MARKER).exists() and any(out.iterdir()):
         sys.exit(f"shots: {out} exists and was not made by this tool (no {MARKER}); refusing to use it")
-    if out.parent.is_dir():                      # the lab keeps only the latest run's pictures (they may show real data): only folders this tool made
-        for old in out.parent.iterdir():
-            if old.is_dir() and not old.is_symlink() and old != out and (old / MARKER).is_file():
-                subprocess.run(["rm", "-rf", "--", str(old)])
     out.mkdir(parents=True, exist_ok=True)
-    (out / MARKER).write_text("made by tools/shots/shots; the next run in the same parent folder removes it\n")
+    (out / MARKER).write_text("made by tools/shots/shots; a later run in the same parent folder removes it when it is old and unused\n")
+    lock = open(out / LOCK, "w")                 # kept open (and locked) until this process ends
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    clear_old(out)
     pages = spec["pages"]
     widths = tuple(int(w) for w in (a.widths.split(",") if a.widths else spec.get("phone_widths") or PHONE_WIDTHS))
     proc = None
