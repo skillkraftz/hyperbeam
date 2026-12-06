@@ -11,7 +11,8 @@ loader.exec_module(shots)
 
 PAGES = [{"name": "overflow", "path": "/overflow.html"}, {"name": "tiny", "path": "/tiny.html"}, {"name": "clean", "path": "/clean.html"}, {"name": "noviewport", "path": "/noviewport.html"},
          {"name": "badaction", "path": "/clean.html", "actions": ["click:#nope"]},
-         {"name": "modal", "path": "/modal.html"}, {"name": "clamped", "path": "/clamped.html"}, {"name": "unclamped", "path": "/unclamped.html"}]
+         {"name": "modal", "path": "/modal.html"}, {"name": "clamped", "path": "/clamped.html"}, {"name": "unclamped", "path": "/unclamped.html"},
+         {"name": "sticky", "path": "/sticky.html"}, {"name": "fixedcover", "path": "/fixedcover.html"}]
 
 
 class Quiet(SimpleHTTPRequestHandler):
@@ -56,6 +57,16 @@ class Browser(unittest.TestCase):
         self.assertNotIn("overlap", self.kinds("clamped", "phone"))
         self.assertNotIn("overlap", self.kinds("clamped", "desktop"))
         self.assertIn("overlap", self.kinds("unclamped", "desktop"))   # the same page without the clipping still overlaps
+
+    def test_fixed_and_sticky_layers_over_text_are_not_an_overlap_but_covering_a_button_is(self):
+        self.assertNotIn("overlap", self.kinds("sticky", "desktop"))
+        self.assertNotIn("overlap", self.kinds("sticky", "phone"))
+        self.assertIn("overlap", self.kinds("fixedcover", "desktop"))
+        self.assertIn("overlap", self.kinds("fixedcover", "phone"))
+        whys = [f["why"] for f in self.findings if f["page"] == "fixedcover"]
+        self.assertTrue(any("bubble" in w for w in whys))
+        self.assertFalse(any("reachable" in w for w in whys))     # covered at first, but scrolling it to the middle of the screen frees it
+        self.assertFalse(any("undermenu" in w for w in whys))     # an open menu (role=menu) over a button is not reported
 
     def test_tiny_button_and_small_text(self):
         f = [x for x in self.findings if x["page"] == "tiny"]

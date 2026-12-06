@@ -95,6 +95,8 @@ CHECKS_JS = r"""
     }
     return {left: l, top: t, right: rt, bottom: b, width: rt - l, height: b - t};
   };
+  // the closest fixed or sticky layer an element is (inside)
+  const stuck = (el) => { for (let p = el; p && p !== document.documentElement; p = p.parentElement) { const q = getComputedStyle(p).position; if (q === 'fixed' || q === 'sticky') return p; } return null; };
   const boxes = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let t; (t = walker.nextNode());) {
@@ -114,9 +116,38 @@ CHECKS_JS = r"""
       if (w <= 2 || h <= 2) continue;
       const small = Math.min(a.r.width * a.r.height, b.r.width * b.r.height);
       if (w * h > 0.3 * small) {
-        const za = getComputedStyle(a.el).position, zb = getComputedStyle(b.el).position;
-        if (za === 'fixed' || zb === 'fixed') continue;             // a sticky bar over scrolled content is normal
+        if (stuck(a.el) || stuck(b.el)) continue;             // a fixed or sticky layer over scrolled content is normal (see the tap-target check below)
         add('overlap', a.el, `text "${a.text}" overlaps "${b.text}" in ${sel(b.el)} (${Math.round(w)}x${Math.round(h)}px)`); n++;
+      }
+    }
+  }
+
+  // 3b. a fixed layer (not a full-screen one) covering a tap target in the first viewport: a bubble over a button
+  n = 0;
+  const taps = vis.filter(e => e.matches('a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=tab], [onclick]'));
+  // only persistent layers count: not an open popup or menu (by role or class), not a layer the page's actions opened (it was not fixed when the page loaded)
+  const popupish = (e) => { for (let p = e; p && p !== document.body; p = p.parentElement) {
+    if (p.matches('[role=menu],[role=listbox],[role=dialog],[role=tooltip],[role=menuitem],dialog,[popover]')) return true;
+    if ([...p.classList].some(c => /popup|dropdown|datepicker|popover|tooltip|modal|listbox/i.test(c) || c === 'menu' || c === 'is-open')) return true;
+  } return false; };
+  const pre = window.__hbFixedAtLoad;
+  for (const f of vis.filter(e => getComputedStyle(e).position === 'fixed' && getComputedStyle(e).pointerEvents !== 'none' && !layers.includes(e) && !stuck(e.parentElement) && !popupish(e) && (!pre || pre.has(e)))) {
+    for (const t of taps) {
+      if (n >= opts.max) break;
+      if (f.contains(t) || stuck(t)) continue;
+      const r = t.getBoundingClientRect();
+      if (r.top >= innerHeight || r.bottom <= 0) continue;
+      const cx = r.left + r.width / 2, cy = (Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2;   // the middle of its part in the first viewport
+      const hit = document.elementFromPoint(cx, cy);
+      if (hit && f.contains(hit)) {
+        // still covered where the user can scroll the target to (the middle of the screen)? if it is reachable there, it is not a problem
+        const sx = scrollX, sy = scrollY;
+        t.scrollIntoView({block: 'center', inline: 'nearest'});
+        const r2 = t.getBoundingClientRect();
+        const hit2 = r2.top < innerHeight && r2.bottom > 0 ? document.elementFromPoint(r2.left + r2.width / 2, (Math.max(r2.top, 0) + Math.min(r2.bottom, innerHeight)) / 2) : null;
+        scrollTo(sx, sy);
+        if (!(hit2 && f.contains(hit2))) continue;
+        add('overlap', f, `fixed ${sel(f)} covers the middle of the tap target ${sel(t)} in the first viewport`); n++;
       }
     }
   }
@@ -204,6 +235,7 @@ def shoot(pw, base, pages, out):
                 except Exception:
                     pass
                 page.wait_for_timeout(600)
+                page.evaluate("() => { window.__hbFixedAtLoad = new WeakSet([...document.querySelectorAll('body *')].filter(e => getComputedStyle(e).position === 'fixed')); }")
                 for act in pg.get("actions", []):
                     try:
                         run_action(page, act)
