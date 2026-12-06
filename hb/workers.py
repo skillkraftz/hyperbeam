@@ -62,6 +62,14 @@ def launch_claude(pane, line):
     return False
 
 
+BACKGROUND_RE = re.compile(r"\b\d+ (?:monitors?\b|background (?:commands?|tasks?|shells?)\b|shells?\b)|monitors? still running|background (?:command|task)s? (?:still )?running", re.I)
+
+
+def background_running(wsess):
+    """True when the bottom of the worker's pane says Claude has a background command or monitor running ("1 monitor still running", "1 shell")."""
+    return bool(BACKGROUND_RE.search(pane_tail(f"={wsess}:", 6)))
+
+
 def worker_state(name):
     """('working'|'finished'|'blocked'|'ended'|'dead'|'none', detail, started.json) from the worker's hook state file and its session."""
     try:
@@ -73,6 +81,10 @@ def worker_state(name):
     except OSError:
         txt = ""
     if txt.startswith("waiting finished responding"):
+        if rec.get("sent") and rec.get("prompted", 0) < rec["sent"]:
+            return "working", "sent feedback not yet taken by Claude (an older Stop is not its answer)", rec
+        if background_running(worker_sess(name)):
+            return "working", "a background task or monitor is still running", rec        # Claude's Stop fires although it still works through it
         return "finished", "", rec
     if txt.startswith("waiting"):
         return "blocked", txt[len("waiting"):].strip(), rec
@@ -180,12 +192,12 @@ def cmd_send(a):
     if not text.strip():
         sys.exit("hyperbeam send: nothing to send")
     pane = f"={wsess}:"
+    rec["sent"] = time.time()                               # `wait` takes only reports written after this one, and a finished state only after Claude took the prompt (rec["prompted"])
+    (worker_dir(a.name) / "started.json").write_text(json.dumps(rec))
+    (worker_dir(a.name) / "claude").write_text("working\n")  # until its hook says so, it is not finished
     tmux("set-buffer", "-b", "hb-send", "--", text.strip())
     tmux("paste-buffer", "-p", "-d", "-b", "hb-send", "-t", pane)
     time.sleep(0.5)                                         # let Claude's input take the paste before Enter
-    rec["sent"] = time.time()                               # `wait` takes only reports written after this one
-    (worker_dir(a.name) / "started.json").write_text(json.dumps(rec))
-    (worker_dir(a.name) / "claude").write_text("working\n")  # until its hook says so, it is not finished
     tmux("send-keys", "-t", pane, "Enter")                  # last: a fast Claude's Stop hook must not be overwritten by this "working"
     print(f"{a.name}: sent {len(text.strip())} characters; `hyperbeam wait {a.name}` waits for the answer")
     return 0
@@ -265,6 +277,15 @@ def cmd_worker_prompt(_):
     f = Path(os.environ.get("HB_STATE", "")) / "session_id"
     if sid and not f.exists() and f.parent.is_dir():
         f.write_text(sid)
+    if not worker_is_session({"session_id": sid}):
+        return 0                                             # a nested claude -p
+    sf = f.parent / "started.json"
+    try:
+        rec = json.loads(sf.read_text())
+        rec["prompted"] = time.time()                        # `wait` trusts "finished" after `send` only once a prompt came in after it
+        sf.write_text(json.dumps(rec))
+    except (OSError, ValueError):
+        pass
     return 0
 
 
@@ -316,10 +337,11 @@ def cmd_worker_report(_):
                  f"- transcript (the long form): {tp or '-'}\n\n## Claude's final message\n\n{msg.strip()}\n\n"
                  + (f"## Earlier rounds\n\n{earlier}\n\n" if earlier else "") + "## Commits since the worker started\n\n" + (commits or "none") + "\n")
     if rec:
-        rec.update(report=f.name, reported=time.time())
         try:
+            rec = json.loads(sf.read_text())                 # again: `send` may have written "sent" while the git calls above ran
+            rec.update(report=f.name, reported=time.time())
             sf.write_text(json.dumps(rec))
-        except OSError:
+        except (OSError, ValueError):
             pass
     return 0
 
