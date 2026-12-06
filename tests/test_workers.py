@@ -131,6 +131,23 @@ class Workers(unittest.TestCase):
         self.assertTrue([c for c in self.calls if c[0] == "kill-session" and c[2] == "=claude-proj"])
         self.assertFalse((hb.project_dir("proj") / "worker" / "started.json").exists())
 
+    def test_wait_exits_2_with_the_pane_and_transcript_when_finished_but_no_report_appears(self):
+        self.sessions.add("claude-proj")
+        wd = hb.worker_dir("proj")
+        (wd / "started.json").write_text(json.dumps({"time": time.time()}))
+        (wd / "claude").write_text("waiting finished responding\n")
+        (wd / "transcript").write_text("/tmp/t.jsonl\n")
+        old = hb.REPORT_GRACE
+        hb.REPORT_GRACE = 0.2
+        self.addCleanup(setattr, hb, "REPORT_GRACE", old)
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(hb, "pane_tail", lambda t, n=50: "last pane line"), mock.patch.object(hb, "pane_dead", lambda s: False):
+            code = hb.cmd_wait(types.SimpleNamespace(names=["proj"], timeout=5))
+        self.assertEqual(code, 2)
+        self.assertIn("no report appeared", out.getvalue())
+        self.assertIn("last pane line", out.getvalue())
+        self.assertIn("/tmp/t.jsonl", out.getvalue())
+
     def test_a_worker_whose_pane_is_at_the_shell_is_dead_in_status_and_wait_returns(self):
         self.sessions.add("claude-proj")
         wd = hb.worker_dir("proj")
@@ -504,3 +521,27 @@ class Tidy(unittest.TestCase):
         self.assertFalse(wt.exists())
         self.assertNotIn("done", out.getvalue())
         self.assertIn("pr1", self.refs())                    # close does not touch branches
+
+    def test_close_removes_a_pushed_worktree_and_lists_dirty_and_unpushed_ones(self):
+        self.setup_known()
+        self.repo.git("branch", "local-only", "main")
+        self.repo.write("l.txt", "l\n")
+        pushed, dirty, local = self.work / "open", self.work / "dirty2", self.work / "local-only"
+        self.repo.git("worktree", "add", "-q", str(pushed), "open")             # not merged, but pushed (the PR is open)
+        self.repo.git("branch", "dirty2", "origin/open")
+        self.repo.git("push", "-q", "origin", "dirty2")
+        self.repo.git("worktree", "add", "-q", str(dirty), "dirty2")
+        (dirty / "x.txt").write_text("wip\n")
+        self.repo.git("checkout", "-q", "-b", "unpushed", "main")
+        self.repo.commit("only here")
+        self.repo.git("checkout", "-q", "main")
+        self.repo.git("worktree", "add", "-q", str(local), "unpushed")
+        with mock.patch.object(hb, "session_exists", lambda s: True), mock.patch.object(hb, "project_dir", lambda n: self.work / "pd"), \
+                mock.patch.object(hb, "tmux", lambda *a, check=True: types.SimpleNamespace(stdout="HB_WORKER=1\n", returncode=0)), redirect_stdout(io.StringIO()) as out:
+            hb.cmd_close(types.SimpleNamespace(name="r"))
+        self.assertFalse(pushed.exists())
+        self.assertTrue(dirty.exists())
+        self.assertTrue(local.exists())
+        self.assertIn("left in place", out.getvalue())
+        self.assertIn("uncommitted changes", out.getvalue())
+        self.assertIn("not merged or pushed", out.getvalue())

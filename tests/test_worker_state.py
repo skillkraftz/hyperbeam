@@ -45,12 +45,20 @@ class WorkerState(unittest.TestCase):
         self.assertEqual(self.state(), "finished")
 
     def test_background_task_or_monitor_means_working(self):
-        for line in ("  1 monitor still running", "  2 monitors still running", "  1 background command running", "  1 shell"):
+        # footers as captured from real Claude Code panes
+        for line in ("  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage", "  ⏵⏵ auto mode on · 3 shells · esc to interrupt · ↓ to manage",
+                     "  ⏵⏵ bypass permissions on · 1 monitor · ↓ to manage", "  ⏵⏵ bypass permissions on · 2 shells, 1 monitor"):
             self.pane = "answer\n" + line + "\n"
             self.assertEqual(self.state(), "working", line)
             self.assertIn("background", hb.worker_state("proj")[1])
         self.pane = "all done, 3 files changed\n"
         self.assertEqual(self.state(), "finished")
+
+    def test_summaries_and_stale_done_lines_are_not_background_tasks(self):
+        for line in ("  Ran 5 shell commands", "● Running 1 shell command…", "✻ Cogitated for 46s · done 3:38 AM · 1 shell still running",
+                     "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents"):
+            self.pane = line + "\n" if "⏵" in line else line + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+            self.assertEqual(self.state(), "finished", line)
 
     def test_prompt_hook_records_prompted_only_for_the_workers_session(self):
         import io, sys
