@@ -86,9 +86,68 @@ class Workers(unittest.TestCase):
                 mock.patch.object(hb, "project_exists", lambda n: True), mock.patch.object(hb, "known_path", lambda n: self.tmp), \
                 mock.patch.object(hb, "start_check", lambda n, p: ([], [])), mock.patch.object(hb, "trust_folder", lambda p: None), \
                 mock.patch.object(hb, "new_pane", lambda a: "%9"), mock.patch.object(hb, "project_envargs", lambda *a: []), \
+                mock.patch.object(hb, "claude_found", lambda: True), mock.patch.object(hb, "pane_command", lambda p: "claude"), \
                 mock.patch.object(hb, "git_out", lambda *a: ""), mock.patch.object(hb, "git_refs", lambda *a: {}):
             hb.cmd_work(types.SimpleNamespace(name="proj", prompt_file=str(self.prompt), model="opus"))
         self.assertIn("claude --model opus ", sent[0])
+
+    def start_work(self, found=True, pane_cmds=("bash",), sent=None):
+        """cmd_work with the pane's command taken from pane_cmds in turn (the last one repeats); no real waiting."""
+        cmds, clock = list(pane_cmds), [1000.0]             # a fake clock: sleep advances it
+        sent = [] if sent is None else sent
+
+        def pane_cmd(p):
+            return cmds.pop(0) if len(cmds) > 1 else cmds[0]
+        with mock.patch.object(hb, "send_line", lambda pane, line: sent.append(line)), mock.patch.object(hb, "start_check", lambda n, p: ([], [])), \
+                mock.patch.object(hb, "trust_folder", lambda p: None), mock.patch.object(hb, "new_pane", lambda a: "%9"), mock.patch.object(hb, "project_envargs", lambda *a: []), \
+                mock.patch.object(hb, "git_out", lambda *a: ""), mock.patch.object(hb, "git_refs", lambda *a: {}), mock.patch.object(hb, "claude_found", lambda: found), \
+                mock.patch.object(hb, "pane_command", pane_cmd), mock.patch.object(hb, "CLAUDE_FIND_WAIT", 0), mock.patch.object(hb, "LAUNCH_WAIT", 2), \
+                mock.patch.object(hb.time, "time", lambda: clock[0]), mock.patch.object(hb.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), redirect_stdout(io.StringIO()):
+            return hb.cmd_work(types.SimpleNamespace(name="proj", prompt_file=str(self.prompt)))
+
+    def test_work_without_a_claude_binary_fails_and_starts_nothing(self):
+        with self.assertRaises(SystemExit) as e:
+            self.start_work(found=False)
+        self.assertIn("not found", str(e.exception))
+        self.assertFalse([c for c in self.calls if c[0] == "new-session"])
+        self.assertFalse((hb.project_dir("proj") / "worker" / "started.json").exists())
+
+    def test_work_waits_for_a_claude_binary_that_appears(self):
+        seen = iter([False, False, True])
+        with mock.patch.object(hb, "claude_found", lambda: next(seen)), mock.patch.object(hb.time, "sleep", lambda s: None):
+            self.assertTrue(hb.wait_for_claude(30))
+
+    def test_work_retries_the_launch_once_when_the_pane_fell_back_to_the_shell(self):
+        sent = []
+        self.start_work(pane_cmds=("bash",) * 4 + ("claude",), sent=sent)
+        self.assertEqual(len(sent), 2)
+
+    def test_work_fails_loudly_and_clears_the_state_when_claude_never_starts(self):
+        sent = []
+        with self.assertRaises(SystemExit) as e:
+            self.start_work(pane_cmds=("bash",), sent=sent)
+        self.assertIn("did not start", str(e.exception))
+        self.assertEqual(len(sent), 2)                      # the launch and one retry
+        self.assertTrue([c for c in self.calls if c[0] == "kill-session" and c[2] == "=claude-proj"])
+        self.assertFalse((hb.project_dir("proj") / "worker" / "started.json").exists())
+
+    def test_a_worker_whose_pane_is_at_the_shell_is_dead_in_status_and_wait_returns(self):
+        self.sessions.add("claude-proj")
+        wd = hb.worker_dir("proj")
+        (wd / "started.json").write_text(json.dumps({"time": time.time()}))
+        (wd / "claude").write_text("working\n")
+        with mock.patch.object(hb, "pane_command", lambda p: "bash"), mock.patch.object(hb, "scan", lambda: [{"name": "proj"}]):
+            self.assertEqual(hb.worker_state("proj")[0], "dead")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                hb.cmd_status(None)
+            self.assertIn("worker dead", out.getvalue())
+            with redirect_stdout(out):
+                code = hb.cmd_wait(types.SimpleNamespace(names=["proj"], timeout=5))
+        self.assertEqual(code, 2)
+        self.assertIn("died", out.getvalue())
+        with mock.patch.object(hb, "pane_command", lambda p: "claude"):
+            self.assertEqual(hb.worker_state("proj")[0], "working")
 
     def test_close_ends_only_the_worker_session(self):
         self.sessions.add("claude-proj")

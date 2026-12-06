@@ -27,8 +27,43 @@ WAIT_POLL = 2             # seconds between looks at the workers' state files
 BLOCKED_GRACE = 180       # a worker "needing input" this long is blocked: Claude Code blocks an unanswered prompt by itself after ~2 minutes and carries on
 
 
+SHELLS = ("bash", "zsh", "fish", "sh", "dash")
+CLAUDE_FIND_WAIT = 30     # seconds `work` waits for the claude binary to exist (npm relinks it while Claude Code updates itself)
+LAUNCH_WAIT = 20          # seconds after typing the command until the pane must run something other than the shell
+
+
+def claude_found():
+    return bool(shutil.which("claude", path=session_path()))
+
+
+def wait_for_claude(seconds):
+    end = time.time() + seconds
+    while not claude_found():
+        if time.time() >= end:
+            return False
+        time.sleep(1)
+    return True
+
+
+def pane_dead(wsess):
+    """True when the worker's pane is back at a shell prompt: Claude never started (`claude: command not found`) or has exited."""
+    return pane_command(f"={wsess}:") in SHELLS
+
+
+def launch_claude(pane, line):
+    """Type the claude command and check, for up to LAUNCH_WAIT seconds, that the pane runs something other than the shell. Once more if it fell back. True when it runs."""
+    for _ in range(2):
+        send_line(pane, line)
+        end = time.time() + LAUNCH_WAIT
+        while time.time() < end:
+            if pane_command(pane) not in SHELLS:
+                return True
+            time.sleep(0.5)
+    return False
+
+
 def worker_state(name):
-    """('working'|'finished'|'blocked'|'ended'|'none', detail, started.json) from the worker's hook state file and its session."""
+    """('working'|'finished'|'blocked'|'ended'|'dead'|'none', detail, started.json) from the worker's hook state file and its session."""
     try:
         rec = json.loads((project_dir(name) / "worker" / "started.json").read_text())
     except (OSError, ValueError):
@@ -43,6 +78,8 @@ def worker_state(name):
         return "blocked", txt[len("waiting"):].strip(), rec
     if not session_exists(worker_sess(name)):
         return "ended", "its session is gone", rec
+    if pane_dead(worker_sess(name)):
+        return "dead", "its pane is back at the shell: Claude is not running", rec
     return "working", "", rec
 
 
@@ -76,6 +113,8 @@ def cmd_work(a):
     if not session_exists(sess):
         start_session(name, man, print, path=path, restore=load_layout(name), findings=findings, notes=notes)
         touch_opened(name)
+    if not wait_for_claude(CLAUDE_FIND_WAIT):
+        sys.exit("hyperbeam work: the `claude` command is not found on PATH (Claude Code may be updating itself); the worker was not started. Try again in a minute.")
     wd = worker_dir(name)
     (wd / "session_id").unlink(missing_ok=True)
     (wd / "claude").write_text("working\n")             # a stale state of an earlier worker must not look like "finished"
@@ -85,7 +124,11 @@ def cmd_work(a):
     envargs = project_envargs(name, man, path, {"HB_WORKER": "1", "HB_STATE": str(wd), "HB_REPORTS": str(reports_dir(name))})
     pane = new_pane(["new-session", "-d", "-s", wsess, "-n", "claude", "-x", "200", "-y", "50", "-c", str(path), *envargs])
     tmux("set-option", "-t", f"={wsess}", "detach-on-destroy", "off", check=False)
-    send_line(pane, f'{claude_base(model=getattr(a, "model", None))}{worker_flags()} "$(cat {shlex.quote(str(prompt))})"')
+    if not launch_claude(pane, f'{claude_base(model=getattr(a, "model", None))}{worker_flags()} "$(cat {shlex.quote(str(prompt))})"'):
+        tail = pane_tail(pane)
+        tmux("kill-session", "-t", f"={wsess}", check=False)
+        shutil.rmtree(wd, ignore_errors=True)               # not started: nothing may say "working"
+        sys.exit(f"hyperbeam work: Claude did not start in {wsess} (the pane fell back to the shell, twice); the worker was not started. Last lines of the pane:\n{tail}")
     print(f"{name}: worker started in the tmux session {wsess} ({len(findings)} start-check problems added to its prompt)."
           f" `hyperbeam wait {name}` waits for it; the report goes to {reports_dir(name)}/")
     return 0
@@ -93,7 +136,7 @@ def cmd_work(a):
 
 def cmd_wait(a):
     """hyperbeam wait NAME [NAME...] [--timeout S]: block until each worker's Claude has finished (the Stop hook's state), then print each report's path.
-    Exit 0 all finished, 1 timeout, 2 a worker is blocked (a question, or a prompt unanswered for BLOCKED_GRACE seconds) or its session ended."""
+    Exit 0 all finished, 1 timeout, 2 a worker is blocked (a question, or a prompt unanswered for BLOCKED_GRACE seconds), its session ended or it died (pane back at the shell)."""
     deadline = time.time() + a.timeout if a.timeout else None
     pending, code, seen, asking = list(dict.fromkeys(a.names)), 0, {}, {}
     for n in pending:
@@ -107,12 +150,14 @@ def cmd_wait(a):
                     continue                                # a prompt Claude Code may block by itself and move on from: keep waiting
             else:
                 asking.pop(n, None)
-            rep = newest_report(n, rec.get("sent", rec.get("time", 0))) if st in ("finished", "ended", "blocked") else None
+            rep = newest_report(n, rec.get("sent", rec.get("time", 0))) if st in ("finished", "ended", "blocked", "dead") else None
             if st == "working" or (st == "finished" and not rep and time.time() - seen.setdefault(n, time.time()) < 30):
                 continue                                    # the report is written just after the state: give it a moment
             pending.remove(n)
-            if st in ("blocked", "ended"):
+            if st in ("blocked", "ended", "dead"):
                 code = max(code, 2)
+            if st == "dead":
+                print(f"{n}: the worker died: Claude is not running in {worker_sess(n)} (its pane is at the shell). Last lines of the pane:\n{pane_tail(f'={worker_sess(n)}:', 15)}", flush=True)
             print(f"{n}: {rep or '(no report: worker ' + st + (': ' + detail if detail else '') + ')'}", flush=True)
         if pending:
             if deadline and time.time() > deadline:

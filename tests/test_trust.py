@@ -79,7 +79,7 @@ class Trust(unittest.TestCase):
 
     def test_work_trusts_the_folder_before_the_worker_starts(self):
         order = []
-        saved = {k: getattr(hb, k) for k in ("project_exists", "known_path", "session_exists", "start_check", "trust_folder", "new_pane", "load_manifests", "DATA_DIR")}
+        saved = {k: getattr(hb, k) for k in ("project_exists", "known_path", "session_exists", "start_check", "trust_folder", "new_pane", "load_manifests", "DATA_DIR", "claude_found")}
         self.addCleanup(lambda: [setattr(hb, k, v) for k, v in saved.items()])
         hb.project_exists = lambda n: True
         hb.known_path = lambda n: self.proj
@@ -94,6 +94,7 @@ class Trust(unittest.TestCase):
             order.append(("pane", args[0]))
             raise RuntimeError("stop here")
         hb.new_pane = pane
+        hb.claude_found = lambda: True
         prompt = self.d / "p.md"
         prompt.write_text("# task\n")
         with self.assertRaises(RuntimeError):
