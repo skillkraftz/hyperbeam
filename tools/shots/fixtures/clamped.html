@@ -1,0 +1,6 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>clamped</title>
+<style>body{font:16px/20px sans-serif} .room{width:150px;position:relative;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.next{position:absolute;top:24px;left:0;width:150px;font-size:16px}</style></head>
+<body><div class="room">Room name that is long enough to wrap onto many lines and so run under the next element unless it is clipped</div><div class="next">Next element text here</div>
+<div style="position:absolute;top:140px;left:0;width:150px;height:20px;overflow:hidden"><p style="margin:0;padding-top:30px">hidden below the clip</p></div>
+<p style="position:absolute;top:150px;left:0;margin:0">Visible text under it</p></body></html>

@@ -8,3 +8,54 @@ update = "stenographr update"
 test = "bash tests/run-tests.sh"
 version = "stenographr --version"
 help = "stenographr --help"
+
+# `hyperbeam shots stenographr --demo`: the phone page on made-up notes (`stenographr phone --demo`); the lab has no `stenographr` on PATH, so it runs from the checkout.
+# ?state=... shows the browser-only states. Nothing is served live (port 3140 is never used).
+[shots]
+demo = "uv run --quiet python -m stenographr.cli phone --demo --port $PORT"
+demo_timeout = 240
+
+[[shots.pages]]
+name = "list"
+path = "/"
+demo_only = true
+
+[[shots.pages]]
+name = "empty"
+path = "/?state=empty"
+demo_only = true
+
+[[shots.pages]]
+name = "recording"
+path = "/?state=recording"
+demo_only = true
+
+[[shots.pages]]
+name = "mic-error"
+path = "/?state=mic-error"
+demo_only = true
+
+[[shots.pages]]
+name = "uploads-pending"
+path = "/?state=pending"
+demo_only = true
+
+[[shots.pages]]
+name = "sending"
+path = "/?state=sending"
+demo_only = true
+
+[[shots.pages]]
+name = "send-error"
+path = "/?state=send-error"
+demo_only = true
+
+[[shots.pages]]
+name = "send-again"
+path = "/?state=send-armed"
+demo_only = true
+
+[[shots.pages]]
+name = "copied"
+path = "/?state=copied"
+demo_only = true
