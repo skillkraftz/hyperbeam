@@ -139,7 +139,16 @@ CHECKS_JS = r"""
       if (r.top >= innerHeight || r.bottom <= 0) continue;
       const cx = r.left + r.width / 2, cy = (Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2;   // the middle of its part in the first viewport
       const hit = document.elementFromPoint(cx, cy);
-      if (hit && f.contains(hit)) { add('overlap', f, `fixed ${sel(f)} covers the middle of the tap target ${sel(t)} in the first viewport`); n++; }
+      if (hit && f.contains(hit)) {
+        // still covered where the user can scroll the target to (the middle of the screen)? if it is reachable there, it is not a problem
+        const sx = scrollX, sy = scrollY;
+        t.scrollIntoView({block: 'center', inline: 'nearest'});
+        const r2 = t.getBoundingClientRect();
+        const hit2 = r2.top < innerHeight && r2.bottom > 0 ? document.elementFromPoint(r2.left + r2.width / 2, (Math.max(r2.top, 0) + Math.min(r2.bottom, innerHeight)) / 2) : null;
+        scrollTo(sx, sy);
+        if (!(hit2 && f.contains(hit2))) continue;
+        add('overlap', f, `fixed ${sel(f)} covers the middle of the tap target ${sel(t)} in the first viewport`); n++;
+      }
     }
   }
 
