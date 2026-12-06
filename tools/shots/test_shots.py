@@ -167,14 +167,31 @@ class Cleanup(unittest.TestCase):
         spec = json.dumps({"project": "t", "base": "http://127.0.0.1:9", "pages": []})
         return shots.main(["--spec", spec, "--out", str(out)])
 
-    def test_only_marked_siblings_are_removed(self):
+    def test_only_old_marked_unlocked_siblings_are_removed(self):
+        import os, time, fcntl
         parent = Path(tempfile.mkdtemp())
-        (parent / "old-run").mkdir(); (parent / "old-run" / shots.MARKER).write_text("x"); (parent / "old-run" / "a.png").write_bytes(b"x")
+        old = time.time() - 3 * 3600
+        for n in ("old-run", "recent-run", "busy-run"):
+            (parent / n).mkdir(); (parent / n / shots.MARKER).write_text("x"); (parent / n / "a.png").write_bytes(b"x")
+        os.utime(parent / "old-run", (old, old)); os.utime(parent / "busy-run", (old, old))
+        busy = open(parent / "busy-run" / shots.LOCK, "w"); fcntl.flock(busy, fcntl.LOCK_EX)
         (parent / "projects").mkdir(); (parent / "projects" / "keep.txt").write_text("mine")
         self.run_main(parent / "new-run")
         self.assertFalse((parent / "old-run").exists())
+        self.assertTrue((parent / "recent-run" / "a.png").exists())      # too young
+        self.assertTrue((parent / "busy-run" / "a.png").exists())        # in use
+        busy.close()
         self.assertEqual((parent / "projects" / "keep.txt").read_text(), "mine")
         self.assertTrue((parent / "new-run" / shots.MARKER).is_file())
+
+    def test_two_runs_at_once_both_succeed(self):
+        parent = Path(tempfile.mkdtemp())
+        import concurrent.futures as cf
+        with cf.ThreadPoolExecutor(2) as ex:
+            rcs = [f.result() for f in [ex.submit(self.run_main, parent / n) for n in ("a", "b")]]
+        self.assertEqual(rcs, [0, 0])
+        for n in ("a", "b"):
+            self.assertTrue((parent / n / "checks.md").is_file())
 
     def test_a_shared_parent_as_out_is_refused_and_untouched(self):
         parent = Path(tempfile.mkdtemp())
