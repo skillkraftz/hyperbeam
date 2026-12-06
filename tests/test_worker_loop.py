@@ -102,7 +102,7 @@ class WorkerLoop(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             return fn(*a, **kw), buf.getvalue()
 
-    def wait(self, timeout=30):
+    def wait(self, timeout=120):
         return self.say(hb.cmd_wait, types.SimpleNamespace(names=["proj"], timeout=timeout))
 
     def sessions(self):

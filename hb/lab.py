@@ -577,6 +577,12 @@ def cmd_lab(a):
         print("(lab: installing pnpm once into the lab disk...)", file=sys.stderr)
         subprocess.run(lab_sudo("env", "-i", f"HOME={LAB_HOME}", "PATH=/usr/local/bin:/usr/bin:/bin", f"npm_config_cache={LAB_HOME}/cache/npm", "sh", "-c",
                                 f'mkdir -p {LAB_TOOLS} && npm install --silent --no-audit --no-fund --prefix {LAB_TOOLS} pnpm'), stdin=subprocess.DEVNULL, capture_output=True)
+    if subprocess.run(lab_sudo("sh", "-c", f"ls -d {LAB_HOME}/cache/playwright/chromium-* >/dev/null 2>&1"), stdin=subprocess.DEVNULL).returncode:     # once: a shared chromium
+        print("(lab: installing Playwright chromium once into the lab disk...)", file=sys.stderr)
+        subprocess.run(lab_sudo("env", "-i", f"HOME={LAB_HOME}", "PATH=/usr/local/bin:/usr/bin:/bin", f"npm_config_cache={LAB_HOME}/cache/npm",
+                                f"PLAYWRIGHT_BROWSERS_PATH={LAB_HOME}/cache/playwright", "sh", "-c",
+                                f'npm install --silent --no-audit --no-fund --prefix {LAB_TOOLS} playwright && {LAB_TOOLS}/node_modules/.bin/playwright install chromium'),
+                       stdin=subprocess.DEVNULL, capture_output=True)
     # One synced copy per project: rsync (as hblab) from the worktree or checkout. What the lab built there (node_modules, .venv, ...) is excluded from
     # the sync, so it is neither copied from you nor deleted: only the first run installs. Secrets and personal files are never copied.
     ex = [f"--exclude={x}" for x in LAB_SYNC_EXCLUDE]
@@ -601,7 +607,8 @@ def cmd_lab(a):
     else:
         print("(lab: no virtual display: install xvfb; GUI tests will fail to open)", file=sys.stderr)
     if not a.why:
-        print("(lab: no --why; add a short reason, e.g. --why 'unit tests for the guard': it goes in the run log)", file=sys.stderr)
+        print("hyperbeam lab run: --why is needed. Give a short reason before the command, e.g.\n\n  hyperbeam lab run --why 'unit tests' -- uv run pytest -q\n\n(it goes in the run log)", file=sys.stderr)
+        return 2
     # Its own session (setsid): the process group is recorded in /srv/hblab/runs/<id>.json while the run is alive. Everything it starts keeps HB_RUN_ID
     # in its environment, which is how `lab stop` finds grandchildren (browsers, dev servers) even if they leave the group.
     script = ('mkdir -p -m700 "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR" "' + str(LAB_HOME) + '/runs"; '
