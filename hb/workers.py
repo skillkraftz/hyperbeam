@@ -138,10 +138,10 @@ def cmd_send(a):
     tmux("set-buffer", "-b", "hb-send", "--", text.strip())
     tmux("paste-buffer", "-p", "-d", "-b", "hb-send", "-t", pane)
     time.sleep(0.5)                                         # let Claude's input take the paste before Enter
-    tmux("send-keys", "-t", pane, "Enter")
     rec["sent"] = time.time()                               # `wait` takes only reports written after this one
     (worker_dir(a.name) / "started.json").write_text(json.dumps(rec))
     (worker_dir(a.name) / "claude").write_text("working\n")  # until its hook says so, it is not finished
+    tmux("send-keys", "-t", pane, "Enter")                  # last: a fast Claude's Stop hook must not be overwritten by this "working"
     print(f"{a.name}: sent {len(text.strip())} characters; `hyperbeam wait {a.name}` waits for the answer")
     return 0
 
