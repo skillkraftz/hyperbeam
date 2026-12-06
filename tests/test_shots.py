@@ -108,6 +108,32 @@ class Command(unittest.TestCase):
         self.assertIn("--readme", cap["ns"].cmd)
         self.assertEqual(json.loads(cap["ns"].cmd[3])["base"], "demo")
 
+    def test_dir_must_be_a_worktree_of_the_project(self):
+        import subprocess
+        t = Path(tempfile.mkdtemp())
+        g = lambda *x, cwd=t / "repo": subprocess.run(["git", *x], cwd=cwd, check=True, capture_output=True)
+        (t / "repo").mkdir()
+        g("init", "-q", "-b", "main")
+        g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+        g("worktree", "add", "-q", str(t / "wt"), "-b", "br")
+        (t / "other").mkdir()
+        g("init", "-q", cwd=t / "other")
+        man = dict(MAN, path=str(t / "repo"))
+        seen = {}
+        d = Path(tempfile.mkdtemp())
+
+        def run(dirp, demo=True):
+            a = types.SimpleNamespace(project="p", live=False, demo=demo, zip=False, readme=False, timeout=1, dir=str(dirp))
+            with mock.patch.object(hb, "SHOTS_DIR", d), mock.patch.object(hb, "cmd_lab", lambda ns: seen.update(ns=ns) or 1), \
+                    mock.patch.object(hb, "load_manifests", lambda: {"p": man}), contextlib.redirect_stderr(io.StringIO()):
+                return hb.cmd_shots(a)
+        self.assertEqual(run(t / "wt"), 1)                       # got as far as the lab
+        self.assertEqual(seen["ns"].dir, str((t / "wt").resolve()))
+        seen.clear()
+        self.assertEqual(run(t / "other"), 2)
+        self.assertEqual(run(t / "wt", demo=False), 2)
+        self.assertNotIn("ns", seen)
+
     def test_unknown_project_and_missing_section(self):
         a = types.SimpleNamespace(project="nope", live=False, demo=False, zip=False, readme=False, timeout=1)
         err = io.StringIO()

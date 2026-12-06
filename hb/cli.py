@@ -364,6 +364,7 @@ def main():
     ss.add_argument("project")
     ss.add_argument("--live", action="store_true", help="the running app (live_url): the default when the manifest has one; shows real data")
     ss.add_argument("--demo", action="store_true", help="start the manifest's demo command (made-up data) on a free port")
+    ss.add_argument("--dir", help="with --demo: run the demo command and shoot from this worktree of the project (a branch's after-pictures) instead of the project folder")
     ss.add_argument("--zip", action="store_true", help="also screenshots.zip (the pictures + checks.md)")
     ss.add_argument("--readme", action="store_true", help="also readme-compare.png: each README picture next to the page as it looks now")
     ss.add_argument("--timeout", type=int, default=600)
