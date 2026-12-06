@@ -9,31 +9,148 @@ test = "uv run pytest -q"
 version = "uv run daybeam version"
 help = "uv run daybeam help"
 
-# `hyperbeam shots daybeam`: the six tabs (the hash picks the tab; the phone opens Remote first).
+# `hyperbeam shots daybeam --demo`: every screen on made-up data (`uv run daybeam demo`); the README pictures come from it.
 [shots]
 live_url = "http://127.0.0.1:3110"
+demo = "uv run daybeam demo --port $PORT"
+demo_timeout = 60
 [shots.readme_images]
-"docs/img/web-phone-remote.png" = "remote"
-"docs/img/web-phone-now.png" = "now"
-"docs/img/web-phone-tabs.png" = "remote"
-"docs/img/web-phone-day.png" = "day"
-"docs/img/web-desktop-day.png" = "day"
+"docs/img/web-phone-remote.png" = "remote-work"
+"docs/img/web-phone-now.png" = "now-work"
+"docs/img/web-phone-tabs.png" = "remote-work"
+"docs/img/web-phone-day.png" = "day-work-day"
+"docs/img/web-desktop-day.png" = "day-work-day"
+
 
 [[shots.pages]]
-name = "remote"
-path = "/#remote"
+name = "remote-work"
+path = "/?tab=remote&demo=full"
+
 [[shots.pages]]
-name = "now"
-path = "/#now"
+name = "remote-break"
+path = "/?tab=remote&demo=break"
+
 [[shots.pages]]
-name = "day"
-path = "/#day"
+name = "remote-idle"
+path = "/?tab=remote&demo=idle"
+
+[[shots.pages]]
+name = "remote-paused"
+path = "/?tab=remote&demo=paused"
+
+[[shots.pages]]
+name = "remote-override"
+path = "/?tab=remote&demo=override"
+
+[[shots.pages]]
+name = "remote-empty"
+path = "/?tab=remote&demo=empty"
+
+[[shots.pages]]
+name = "remote-error"
+path = "/?tab=remote&demo=error"
+
+[[shots.pages]]
+name = "now-work"
+path = "/?tab=now&demo=full"
+
+[[shots.pages]]
+name = "now-break"
+path = "/?tab=now&demo=break"
+
+[[shots.pages]]
+name = "now-idle"
+path = "/?tab=now&demo=idle"
+
+[[shots.pages]]
+name = "now-paused"
+path = "/?tab=now&demo=paused"
+
+[[shots.pages]]
+name = "now-override"
+path = "/?tab=now&demo=override"
+
+[[shots.pages]]
+name = "now-empty"
+path = "/?tab=now&demo=empty"
+
+[[shots.pages]]
+name = "now-error"
+path = "/?tab=now&demo=error"
+
+[[shots.pages]]
+name = "day-work-day"
+path = "/?tab=day&template=Work+day"
+
+[[shots.pages]]
+name = "day-light-day"
+path = "/?tab=day&template=Light+day"
+
+[[shots.pages]]
+name = "day-off-empty-template"
+path = "/?tab=day&template=Off"
+
+[[shots.pages]]
+name = "day-fresh-install"
+path = "/?tab=day&demo=empty"
+
+[[shots.pages]]
+name = "day-block-deep-work"
+path = "/?tab=day&template=Work+day&dialog=block&block=2"
+
+[[shots.pages]]
+name = "day-block-no-pomodoros"
+path = "/?tab=day&template=Work+day&dialog=block&block=0"
+
+[[shots.pages]]
+name = "day-block-new"
+path = "/?tab=day&template=Work+day&dialog=block&block=new"
+
+[[shots.pages]]
+name = "day-block-overlap-error"
+path = "/?tab=day&template=Work+day&dialog=block&block=0&start=09:00&end=10:30"
+actions = ["click:#blockForm button.primary"]
+
+[[shots.pages]]
+name = "day-name-dialog"
+path = "/?tab=day&dialog=name"
+
 [[shots.pages]]
 name = "week"
-path = "/#week"
+path = "/?tab=week"
+
+[[shots.pages]]
+name = "week-fresh-install"
+path = "/?tab=week&demo=empty"
+
 [[shots.pages]]
 name = "playlists"
-path = "/#playlists"
+path = "/?tab=playlists"
+
+[[shots.pages]]
+name = "playlists-fresh-install"
+path = "/?tab=playlists&demo=empty"
+
+[[shots.pages]]
+name = "playlists-name-dialog"
+path = "/?tab=playlists&dialog=name"
+
+[[shots.pages]]
+name = "playlists-folder-dialog"
+path = "/?tab=playlists&dialog=folder"
+
 [[shots.pages]]
 name = "lights"
-path = "/#lights"
+path = "/?tab=lights"
+
+[[shots.pages]]
+name = "lights-fresh-install"
+path = "/?tab=lights&demo=empty"
+
+[[shots.pages]]
+name = "lights-all-bulbs-down"
+path = "/?tab=lights&demo=error"
+
+[[shots.pages]]
+name = "lights-name-dialog"
+path = "/?tab=lights&dialog=name"

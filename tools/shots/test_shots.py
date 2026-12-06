@@ -10,7 +10,8 @@ shots = importlib.util.module_from_spec(spec)
 loader.exec_module(shots)
 
 PAGES = [{"name": "overflow", "path": "/overflow.html"}, {"name": "tiny", "path": "/tiny.html"}, {"name": "clean", "path": "/clean.html"}, {"name": "noviewport", "path": "/noviewport.html"},
-         {"name": "badaction", "path": "/clean.html", "actions": ["click:#nope"]}]
+         {"name": "badaction", "path": "/clean.html", "actions": ["click:#nope"]},
+         {"name": "modal", "path": "/modal.html"}]
 
 
 class Quiet(SimpleHTTPRequestHandler):
@@ -45,6 +46,11 @@ class Browser(unittest.TestCase):
         self.assertIn("overlap", k)
         self.assertIn("image", k)
         self.assertIn("console-error", k)
+
+    def test_text_behind_a_modal_dialog_and_screen_reader_text_is_not_an_overlap(self):
+        self.assertNotIn("overlap", self.kinds("modal", "phone"))
+        self.assertNotIn("overlap", self.kinds("modal", "desktop"))
+        self.assertNotIn("small-text", self.kinds("modal", "phone"))
 
     def test_tiny_button_and_small_text(self):
         f = [x for x in self.findings if x["page"] == "tiny"]
