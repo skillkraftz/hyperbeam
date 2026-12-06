@@ -38,8 +38,8 @@ class Browser(unittest.TestCase):
         return {f["kind"] for f in self.findings if f["page"] == page and f["size"] == size}
 
     def test_overflowing_page_is_flagged_on_the_phone_only(self):
-        self.assertIn("h-overflow", self.kinds("overflow", "phone"))
-        self.assertIn("off-screen", self.kinds("overflow", "phone"))
+        self.assertIn("h-overflow", self.kinds("overflow", "phone-390"))
+        self.assertIn("off-screen", self.kinds("overflow", "phone-390"))
         self.assertNotIn("h-overflow", self.kinds("overflow", "desktop"))
 
     def test_overlapping_text_images_and_console_errors(self):
@@ -49,20 +49,20 @@ class Browser(unittest.TestCase):
         self.assertIn("console-error", k)
 
     def test_text_behind_a_modal_dialog_and_screen_reader_text_is_not_an_overlap(self):
-        self.assertNotIn("overlap", self.kinds("modal", "phone"))
+        self.assertNotIn("overlap", self.kinds("modal", "phone-390"))
         self.assertNotIn("overlap", self.kinds("modal", "desktop"))
-        self.assertNotIn("small-text", self.kinds("modal", "phone"))
+        self.assertNotIn("small-text", self.kinds("modal", "phone-390"))
 
     def test_text_clipped_by_line_clamp_or_overflow_is_not_an_overlap(self):
-        self.assertNotIn("overlap", self.kinds("clamped", "phone"))
+        self.assertNotIn("overlap", self.kinds("clamped", "phone-390"))
         self.assertNotIn("overlap", self.kinds("clamped", "desktop"))
         self.assertIn("overlap", self.kinds("unclamped", "desktop"))   # the same page without the clipping still overlaps
 
     def test_fixed_and_sticky_layers_over_text_are_not_an_overlap_but_covering_a_button_is(self):
         self.assertNotIn("overlap", self.kinds("sticky", "desktop"))
-        self.assertNotIn("overlap", self.kinds("sticky", "phone"))
+        self.assertNotIn("overlap", self.kinds("sticky", "phone-390"))
         self.assertIn("overlap", self.kinds("fixedcover", "desktop"))
-        self.assertIn("overlap", self.kinds("fixedcover", "phone"))
+        self.assertIn("overlap", self.kinds("fixedcover", "phone-390"))
         whys = [f["why"] for f in self.findings if f["page"] == "fixedcover"]
         self.assertTrue(any("bubble" in w for w in whys))
         self.assertFalse(any("reachable" in w for w in whys))     # covered at first, but scrolling it to the middle of the screen frees it
@@ -70,38 +70,47 @@ class Browser(unittest.TestCase):
 
     def test_tiny_button_and_small_text(self):
         f = [x for x in self.findings if x["page"] == "tiny"]
-        self.assertTrue(any(x["kind"] == "tap-target" and x["size"] == "phone" and "#tiny" in x["selector"] for x in f), f)
+        self.assertTrue(any(x["kind"] == "tap-target" and x["size"] == "phone-390" and "#tiny" in x["selector"] for x in f), f)
         self.assertFalse(any(x["kind"] == "tap-target" and x["size"] == "desktop" for x in f))
         self.assertTrue(any(x["kind"] == "small-text" and "#small" in x["selector"] for x in f), f)
 
     def test_missing_viewport_meta_is_flagged_on_the_phone(self):
-        self.assertIn("viewport-meta", self.kinds("noviewport", "phone"))
-        self.assertNotIn("viewport-meta", self.kinds("clean", "phone"))
+        self.assertIn("viewport-meta", self.kinds("noviewport", "phone-390"))
+        self.assertNotIn("viewport-meta", self.kinds("clean", "phone-390"))
 
     def test_failed_action_is_a_finding_and_still_shot(self):
-        self.assertIn("action-failed", self.kinds("badaction", "phone"))
-        self.assertIn(("badaction", "phone"), self.shots)
+        self.assertIn("action-failed", self.kinds("badaction", "phone-390"))
+        self.assertIn(("badaction", "phone-390"), self.shots)
 
     def test_clean_page_has_no_findings(self):
         self.assertEqual([x for x in self.findings if x["page"] == "clean"], [])
 
     def test_pictures_have_the_right_size(self):
         from PIL import Image
-        self.assertEqual(Image.open(self.shots[("clean", "phone")]).width, 384 * 3)
+        self.assertEqual(Image.open(self.shots[("clean", "phone-390")]).width, 390 * 3)
+        self.assertEqual(Image.open(self.shots[("clean", "phone-360")]).width, 360 * 3)
         self.assertEqual(Image.open(self.shots[("clean", "desktop")]).width, 1440)
 
     def test_sheets_checks_md_and_zip(self):
         from PIL import Image
         made = shots.make_sheets(self.shots, self.findings, PAGES, self.out)
-        self.assertEqual({p.name for p in made}, {"sheet-phone.png", "sheet-desktop.png"})
+        self.assertEqual({p.name for p in made}, {"sheet-phone-390.png", "sheet-phone-360.png", "sheet-desktop.png"})
         for p in made:
             self.assertLessEqual(max(Image.open(p).size), 2000)
         (self.out / "checks.md").write_text(shots.checks_md("fx", self.findings, PAGES))
         names = zipfile.ZipFile(shots.make_zip(self.out)).namelist()
         self.assertIn("checks.md", names)
-        self.assertIn("clean-phone.png", names)
+        self.assertIn("clean-phone-390.png", names)
+        self.assertIn("clean-phone-360.png", names)
         self.assertNotIn("checks.json", names)
-        self.assertIn("overflow", (self.out / "checks.md").read_text())
+        md = (self.out / "checks.md").read_text()
+        self.assertIn("overflow", md)
+        self.assertIn("### phone-390:", md)           # findings grouped per width
+        self.assertIn("### phone-360:", md)
+
+    def test_widths_can_be_one(self):
+        self.assertEqual(list(shots.sizes((360,))), ["phone-360", "desktop"])
+        self.assertEqual(list(shots.sizes()), ["phone-390", "phone-360", "desktop"])
 
 
 class Layout(unittest.TestCase):
@@ -145,9 +154,9 @@ class Layout(unittest.TestCase):
         (d / "README.md").write_text("![a](docs/inbox.png)\n")
         fresh = d / "inbox-phone.png"
         Image.new("RGB", (1152, 2400), "green").save(fresh)
-        made, listing = shots.make_compare(d, [{"name": "inbox", "path": "/"}], {}, {("inbox", "phone"): fresh}, d)
+        made, listing = shots.make_compare(d, [{"name": "inbox", "path": "/"}], {}, {("inbox", "phone-390"): fresh}, d)
         self.assertEqual(listing, [("docs/inbox.png", "inbox")])
-        _, l2 = shots.make_compare(d, [{"name": "inbox", "path": "/"}], {"docs/old.png": "inbox"}, {("inbox", "phone"): fresh}, d)
+        _, l2 = shots.make_compare(d, [{"name": "inbox", "path": "/"}], {"docs/old.png": "inbox"}, {("inbox", "phone-390"): fresh}, d)
         self.assertIn("MISSING", l2[-1][1])
         self.assertLessEqual(max(Image.open(made[0]).size), 2000)
 

@@ -2,8 +2,8 @@
 SHOTS_DIR = DATA_DIR / "shots"
 
 
-def shots_spec(name, manifest, mode="live", readme=False):
-    """The JSON the tool gets, from a manifest's [shots] section: {project, base, pages, demo?, readme_images}. Raises ValueError with what to fix."""
+def shots_spec(name, manifest, mode="live", readme=False, widths=None):
+    """The JSON the tool gets, from a manifest's [shots] section: {project, base, pages, phone_widths?, demo?, readme_images}. Raises ValueError with what to fix."""
     sh = (manifest or {}).get("shots")
     if not sh:
         raise ValueError(f"{name}: no [shots] section in projects/{name}.toml (pages = [[shots.pages]] with name and path, live_url and/or demo)")
@@ -24,6 +24,11 @@ def shots_spec(name, manifest, mode="live", readme=False):
         raise ValueError(f"{name}: [shots] has no demo command (a command that starts the app with made-up data on $PORT); use --live")
     spec = {"project": name, "base": sh["live_url"] if mode == "live" else "demo", "mode": mode, "pages": pages,
             "readme_images": {k: v for k, v in sh.get("readme_images", {}).items() if v in {p["name"] for p in pages}}}      # a README picture whose page is not shot in this mode is left out
+    ws = widths or sh.get("phone_widths")           # --widths beats the manifest; neither: the tool's default (390, 360)
+    if ws:
+        if not isinstance(ws, list) or not ws or not all(isinstance(w, int) and 280 <= w <= 1000 for w in ws):
+            raise ValueError(f"{name}: phone_widths must be a list of widths in px, like [390, 360], got {ws!r}")
+        spec["phone_widths"] = ws
     if mode == "demo":
         spec["demo"] = sh["demo"]
         spec["demo_timeout"] = int(sh.get("demo_timeout", 60))
@@ -51,7 +56,8 @@ def cmd_shots(a):
         print(f"hyperbeam shots: no project {name} (hyperbeam scan lists them)", file=sys.stderr)
         return 2
     try:
-        spec = shots_spec(name, man, "demo" if a.demo else "live" if a.live else "auto", a.readme)
+        widths = [int(w) for w in a.widths.split(",")] if getattr(a, "widths", None) else None
+        spec = shots_spec(name, man, "demo" if a.demo else "live" if a.live else "auto", a.readme, widths)
     except ValueError as e:
         print(f"hyperbeam shots: {e}", file=sys.stderr)
         return 2
