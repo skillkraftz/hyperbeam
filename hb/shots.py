@@ -7,20 +7,23 @@ def shots_spec(name, manifest, mode="live", readme=False):
     sh = (manifest or {}).get("shots")
     if not sh:
         raise ValueError(f"{name}: no [shots] section in projects/{name}.toml (pages = [[shots.pages]] with name and path, live_url and/or demo)")
+    if mode == "auto":
+        mode = "live" if sh.get("live_url") else "demo"
     pages = []
     for p in sh.get("pages", []):
         if not isinstance(p, dict) or not p.get("name") or not str(p.get("path", "")).startswith("/"):
             raise ValueError(f"{name}: every [[shots.pages]] needs a name and a path starting with /, got {p!r}")
+        if (p.get("demo_only") and mode == "live") or (p.get("live_only") and mode == "demo"):      # demo_only: needs the made-up data; live_only: a page of the real data
+            continue
         pages.append({"name": str(p["name"]), "path": p["path"], "actions": [str(x) for x in p.get("actions", [])]})
     if not pages:
-        raise ValueError(f"{name}: [shots] has no [[shots.pages]]")
-    if mode == "auto":
-        mode = "live" if sh.get("live_url") else "demo"
+        raise ValueError(f"{name}: [shots] has no [[shots.pages]] for {mode} mode")
     if mode == "live" and not sh.get("live_url"):
         raise ValueError(f"{name}: [shots] has no live_url (use --demo, or add live_url)")
     if mode == "demo" and not sh.get("demo"):
         raise ValueError(f"{name}: [shots] has no demo command (a command that starts the app with made-up data on $PORT); use --live")
-    spec = {"project": name, "base": sh["live_url"] if mode == "live" else "demo", "mode": mode, "pages": pages, "readme_images": dict(sh.get("readme_images", {}))}
+    spec = {"project": name, "base": sh["live_url"] if mode == "live" else "demo", "mode": mode, "pages": pages,
+            "readme_images": {k: v for k, v in sh.get("readme_images", {}).items() if v in {p["name"] for p in pages}}}      # a README picture whose page is not shot in this mode is left out
     if mode == "demo":
         spec["demo"] = sh["demo"]
         spec["demo_timeout"] = int(sh.get("demo_timeout", 60))

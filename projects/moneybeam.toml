@@ -32,51 +32,61 @@ actions = ["wait:700"]
 [[shots.pages]]
 name = "calendar-next-month"
 path = "/?month=2026-07"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "calendar-past-month"
 path = "/?month=2026-05"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "day-past-with-actuals"
 path = "/?day=2026-06-05"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "day-future-low-balance"
 path = "/?day=2026-06-24"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "agenda-open"
 path = "/?agenda=1"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "group-business-a"
 path = "/?group=Business%20A"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "group-business-b"
 path = "/?group=Business%20B"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "scenario-open"
 path = "/?scenario=rent-up-no-streaming&month=2026-07"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "scenario-long-name"
 path = "/?scenario=move-to-a-cheaper-place-and-keep-the-car-for-another-year-while-the-kids-finish-school&month=2026-09"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "scenario-delete-armed"
 path = "/?scenario=rent-up-no-streaming&sheet=scn-delete"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
@@ -117,41 +127,49 @@ actions = ["wait:700"]
 [[shots.pages]]
 name = "sheet-add-on-past-day"
 path = "/?sheet=bill&day=2026-06-05"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-edit-entry"
 path = "/?sheet=entry&id=pay"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-edit-long-text"
 path = "/?sheet=entry&id=repair"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-delete-entry-confirm"
 path = "/?sheet=entry&id=repair&confirm=1"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-spent"
 path = "/?sheet=spent&day=2026-06-09"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-got"
 path = "/?sheet=got"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-edit-transaction"
 path = "/?sheet=tx&id=RENT%20JUNE"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-delete-transaction-confirm"
 path = "/?sheet=tx&id=RENT%20JUNE&confirm=1"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
@@ -167,41 +185,49 @@ actions = ["wait:700"]
 [[shots.pages]]
 name = "sheet-scenario-rename"
 path = "/?scenario=rent-up-no-streaming&sheet=scn-rename"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-scenario-start-date"
 path = "/?scenario=rent-up-no-streaming&sheet=scn-from"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-scenario-save-as"
 path = "/?scenario=move-to-a-cheaper-place-and-keep-the-car-for-another-year-while-the-kids-finish-school&sheet=scn-saveas"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-draft-may"
 path = "/?month=2026-05&sheet=draft"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "sheet-draft-june"
 path = "/?sheet=draft"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "empty"
 path = "/?demo=empty"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "empty-add-sheet"
 path = "/?demo=empty&sheet=bill"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "error-data-down"
 path = "/?demo=down"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
@@ -227,30 +253,36 @@ actions = ["wait:700"]
 [[shots.pages]]
 name = "views-group-business-a"
 path = "/views?group=Business%20A"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "views-scenario"
 path = "/views?scenario=rent-up-no-streaming"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "views-tooltip"
 path = "/views"
+demo_only = true
 actions = ["wait:700", "click:#cfChart rect.hit >> nth=5"]
 
 [[shots.pages]]
 name = "views-draft-sheet"
 path = "/views?sheet=draft&month=2026-05"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "views-empty"
 path = "/views?demo=empty"
+demo_only = true
 actions = ["wait:700"]
 
 [[shots.pages]]
 name = "views-error-data-down"
 path = "/views?demo=down"
+demo_only = true
 actions = ["wait:700"]
 

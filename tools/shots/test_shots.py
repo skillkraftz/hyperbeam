@@ -136,6 +136,30 @@ class Layout(unittest.TestCase):
         self.assertLessEqual(max(Image.open(made[0]).size), 2000)
 
 
+class Cleanup(unittest.TestCase):
+    """The tool clears only sibling folders it made itself (they hold shots.MARKER), and refuses an --out that is somebody else's non-empty folder."""
+    def run_main(self, out):
+        spec = json.dumps({"project": "t", "base": "http://127.0.0.1:9", "pages": []})
+        return shots.main(["--spec", spec, "--out", str(out)])
+
+    def test_only_marked_siblings_are_removed(self):
+        parent = Path(tempfile.mkdtemp())
+        (parent / "old-run").mkdir(); (parent / "old-run" / shots.MARKER).write_text("x"); (parent / "old-run" / "a.png").write_bytes(b"x")
+        (parent / "projects").mkdir(); (parent / "projects" / "keep.txt").write_text("mine")
+        self.run_main(parent / "new-run")
+        self.assertFalse((parent / "old-run").exists())
+        self.assertEqual((parent / "projects" / "keep.txt").read_text(), "mine")
+        self.assertTrue((parent / "new-run" / shots.MARKER).is_file())
+
+    def test_a_shared_parent_as_out_is_refused_and_untouched(self):
+        parent = Path(tempfile.mkdtemp())
+        (parent / "projects").mkdir(); (parent / "projects" / "keep.txt").write_text("mine")
+        with self.assertRaises(SystemExit):
+            self.run_main(parent)
+        self.assertEqual((parent / "projects" / "keep.txt").read_text(), "mine")
+        self.assertFalse((parent / shots.MARKER).exists())
+
+
 class Demo(unittest.TestCase):
     def test_demo_command_gets_a_free_port(self):
         p, base = shots.start_demo("exec python3 -m http.server $PORT --bind 127.0.0.1", 20)

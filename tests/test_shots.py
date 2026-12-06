@@ -45,6 +45,22 @@ class Spec(unittest.TestCase):
             names = [p["name"] for p in s["pages"]]
             self.assertEqual(len(names), len(set(names)), n)
             self.assertTrue(set(s["readme_images"].values()) <= set(names), n)
+            self.assertFalse([p for p in m["shots"]["pages"] if p.get("demo_only") and p.get("live_only")], n)
+            self.assertTrue(any("demo=" in p["path"] for p in m["shots"]["pages"]) <= all(p.get("demo_only") for p in m["shots"]["pages"] if "demo=" in p["path"]), n)
+            if "demo" in m["shots"]:
+                d = hb.shots_spec(n, m, "demo")
+                dn = [p["name"] for p in d["pages"]]
+                self.assertEqual(len(dn), len(set(dn)), n)
+                self.assertTrue(set(d["readme_images"].values()) <= set(dn), n)
+
+    def test_demo_only_and_live_only_pages(self):
+        man = {"shots": {"live_url": "u", "demo": "d", "readme_images": {"a.png": "card", "b.png": "inbox"},
+                         "pages": [{"name": "inbox", "path": "/"}, {"name": "card", "path": "/?card=c-1", "demo_only": True}, {"name": "real", "path": "/#x", "live_only": True}]}}
+        live, demo = hb.shots_spec("p", man, "live"), hb.shots_spec("p", man, "demo")
+        self.assertEqual([p["name"] for p in live["pages"]], ["inbox", "real"])
+        self.assertEqual([p["name"] for p in demo["pages"]], ["inbox", "card"])
+        self.assertEqual(live["readme_images"], {"b.png": "inbox"})
+        self.assertEqual(demo["readme_images"], {"a.png": "card", "b.png": "inbox"})
 
 
 class Command(unittest.TestCase):

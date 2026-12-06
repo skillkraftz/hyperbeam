@@ -67,10 +67,12 @@ actions = ["wait:1800"]
 [[shots.pages]]
 name = "inbox-empty"
 path = "/?tab=inbox&demo=empty&quest=today"
+demo_only = true
 
 [[shots.pages]]
 name = "inbox-all-sources-down"
 path = "/?tab=inbox&demo=down&quest=today&hist=sent"
+demo_only = true
 
 [[shots.pages]]
 name = "hud-manager-on-shift"
@@ -79,55 +81,68 @@ path = "/?mexp=1"
 [[shots.pages]]
 name = "hud-manager-working"
 path = "/?mexp=1&demo=working"
+demo_only = true
 
 [[shots.pages]]
 name = "hud-manager-idle"
 path = "/?mexp=1&demo=idle"
+demo_only = true
 
 [[shots.pages]]
 name = "hud-manager-unknown"
 path = "/?mexp=1&demo=unknown"
+demo_only = true
 
 [[shots.pages]]
 name = "hud-empty"
 path = "/?demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "hud-down"
 path = "/?demo=down"
+demo_only = true
 
 [[shots.pages]]
 name = "card-question-with-reply"
 path = "/?card=c-1205-1001-a"
+demo_only = true
 
 [[shots.pages]]
 name = "card-question-close-ask"
 path = "/?card=c-1205-1001-a"
+demo_only = true
 actions = ["click:[data-close=done]"]
 
 [[shots.pages]]
 name = "card-decision"
 path = "/?card=c-1205-1002-a"
+demo_only = true
 
 [[shots.pages]]
 name = "card-report-long-link"
 path = "/?card=c-1205-1005-a"
+demo_only = true
 
 [[shots.pages]]
 name = "card-fyi-long-title"
 path = "/?card=c-1205-1006-a"
+demo_only = true
 
 [[shots.pages]]
 name = "card-closed-by-andy"
 path = "/?card=c-1205-1007-a"
+demo_only = true
 
 [[shots.pages]]
 name = "card-closed-by-manager"
 path = "/?card=c-1205-1008-a"
+demo_only = true
 
 [[shots.pages]]
 name = "card-not-found"
 path = "/?card=c-0101-0000-z"
+demo_only = true
 
 [[shots.pages]]
 name = "talk-dock-empty"
@@ -140,6 +155,7 @@ path = "/?tab=controls&draft=Remind%20me%20to%20call%20the%20plumber%20back%20on
 [[shots.pages]]
 name = "talk-dock-reply-or-new"
 path = "/?card=c-1205-1001-a&draft=Take%20Ace%2C%20thanks"
+demo_only = true
 actions = ["click:#dk-send"]
 
 [[shots.pages]]
@@ -155,6 +171,7 @@ actions = ["wait:1200"]
 [[shots.pages]]
 name = "sheet-today-ticket-open"
 path = "/?sheet=today&tk=49"
+demo_only = true
 actions = ["wait:1200"]
 
 [[shots.pages]]
@@ -168,22 +185,27 @@ path = "/?sheet=system"
 [[shots.pages]]
 name = "sheet-block-empty"
 path = "/?sheet=block&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "sheet-today-empty"
 path = "/?sheet=today&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "sheet-week-empty"
 path = "/?sheet=week&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "sheet-system-down"
 path = "/?sheet=system&demo=down"
+demo_only = true
 
 [[shots.pages]]
 name = "sheet-block-down"
 path = "/?sheet=block&demo=down"
+demo_only = true
 
 [[shots.pages]]
 name = "controls"
@@ -196,6 +218,7 @@ path = "/?tab=controls&light=all"
 [[shots.pages]]
 name = "controls-light-room"
 path = "/?tab=controls&light=Kitchen"
+demo_only = true
 
 [[shots.pages]]
 name = "controls-settings"
@@ -204,10 +227,12 @@ path = "/?tab=controls&settings=1"
 [[shots.pages]]
 name = "controls-empty"
 path = "/?tab=controls&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "controls-down"
 path = "/?tab=controls&demo=down"
+demo_only = true
 
 [[shots.pages]]
 name = "projects"
@@ -216,10 +241,12 @@ path = "/?tab=projects"
 [[shots.pages]]
 name = "projects-empty"
 path = "/?tab=projects&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "projects-down"
 path = "/?tab=projects&demo=down"
+demo_only = true
 
 [[shots.pages]]
 name = "shots-list"
@@ -228,10 +255,12 @@ path = "/shots"
 [[shots.pages]]
 name = "shots-project"
 path = "/shots/demo-app"
+demo_only = true
 
 [[shots.pages]]
 name = "shots-none"
 path = "/shots?demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "goals"
@@ -240,18 +269,22 @@ path = "/?tab=goals"
 [[shots.pages]]
 name = "goals-one-open"
 path = "/?tab=goals&open=grant"
+demo_only = true
 
 [[shots.pages]]
 name = "goals-draft-open"
 path = "/?tab=goals&open=car"
+demo_only = true
 
 [[shots.pages]]
 name = "goals-empty"
 path = "/?tab=goals&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "goals-down"
 path = "/?tab=goals&demo=down"
+demo_only = true
 
 [[shots.pages]]
 name = "journal"
@@ -265,18 +298,22 @@ actions = ["click:[data-jmore]"]
 [[shots.pages]]
 name = "journal-tag-filter"
 path = "/?tab=journal&tag=family"
+demo_only = true
 
 [[shots.pages]]
 name = "journal-month-filter"
 path = "/?tab=journal&month=2026-12"
+demo_only = true
 
 [[shots.pages]]
 name = "journal-empty"
 path = "/?tab=journal&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "journal-down"
 path = "/?tab=journal&demo=down"
+demo_only = true
 
 [[shots.pages]]
 name = "recipes"
@@ -285,14 +322,17 @@ path = "/?tab=recipes"
 [[shots.pages]]
 name = "recipes-search"
 path = "/?tab=recipes&rq=soup"
+demo_only = true
 
 [[shots.pages]]
 name = "recipes-filters"
 path = "/?tab=recipes&rchips=can,dinner"
+demo_only = true
 
 [[shots.pages]]
 name = "recipes-no-match"
 path = "/?tab=recipes&rq=zzz"
+demo_only = true
 
 [[shots.pages]]
 name = "recipes-ask"
@@ -301,38 +341,47 @@ path = "/?tab=recipes&ask=1"
 [[shots.pages]]
 name = "recipes-empty"
 path = "/?tab=recipes&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "recipes-down"
 path = "/?tab=recipes&demo=down"
+demo_only = true
 
 [[shots.pages]]
 name = "ticket-checklist-comments"
 path = "/#/task/102"
+demo_only = true
 
 [[shots.pages]]
 name = "ticket-mark-done-ask"
 path = "/#/task/102"
+demo_only = true
 actions = ["click:#tk-done"]
 
 [[shots.pages]]
 name = "ticket-done"
 path = "/#/task/106"
+demo_only = true
 
 [[shots.pages]]
 name = "ticket-recipe"
 path = "/#/task/401"
+demo_only = true
 
 [[shots.pages]]
 name = "ticket-recipe-replace"
 path = "/#/task/401"
+demo_only = true
 actions = ["click:[data-ract=replace]"]
 
 [[shots.pages]]
 name = "ticket-not-found"
 path = "/#/task/999"
+demo_only = true
 
 [[shots.pages]]
 name = "ticket-down"
 path = "/?demo=down#/task/102"
+demo_only = true
 

@@ -20,7 +20,8 @@ SIZES = {
                   user_agent="Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"),
     "desktop": dict(viewport={"width": 1440, "height": 900}),
 }
-MAX_SHEET = 2000          # px, the long side of any sheet
+MARKER = ".shots-out"     # in every output folder the tool made: only folders with it are ever cleared
+MAX_SHEET = 2000         # px, the long side of any sheet
 TILE = {"phone": (280, 900), "desktop": (640, 400)}      # tile image width, max height of the picture part (the rest is cut off)
 LABEL_H = 26
 GAP = 8
@@ -416,11 +417,14 @@ def main(argv=None):
     a = ap.parse_args(argv)
     spec = json.loads(a.spec)
     out = Path(a.out)
-    if out.parent.is_dir():                      # the lab keeps only the latest run's pictures (they may show real data)
+    if out.exists() and not (out / MARKER).exists() and any(out.iterdir()):
+        sys.exit(f"shots: {out} exists and was not made by this tool (no {MARKER}); refusing to use it")
+    if out.parent.is_dir():                      # the lab keeps only the latest run's pictures (they may show real data): only folders this tool made
         for old in out.parent.iterdir():
-            if old.is_dir() and old != out:
+            if old.is_dir() and not old.is_symlink() and old != out and (old / MARKER).is_file():
                 subprocess.run(["rm", "-rf", "--", str(old)])
     out.mkdir(parents=True, exist_ok=True)
+    (out / MARKER).write_text("made by tools/shots/shots; the next run in the same parent folder removes it\n")
     pages = spec["pages"]
     proc = None
     try:

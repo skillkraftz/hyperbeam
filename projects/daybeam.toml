@@ -25,90 +25,112 @@ demo_timeout = 60
 [[shots.pages]]
 name = "remote-work"
 path = "/?tab=remote&demo=full"
+demo_only = true
 
 [[shots.pages]]
 name = "remote-break"
 path = "/?tab=remote&demo=break"
+demo_only = true
 
 [[shots.pages]]
 name = "remote-idle"
 path = "/?tab=remote&demo=idle"
+demo_only = true
 
 [[shots.pages]]
 name = "remote-paused"
 path = "/?tab=remote&demo=paused"
+demo_only = true
 
 [[shots.pages]]
 name = "remote-override"
 path = "/?tab=remote&demo=override"
+demo_only = true
 
 [[shots.pages]]
 name = "remote-empty"
 path = "/?tab=remote&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "remote-error"
 path = "/?tab=remote&demo=error"
+demo_only = true
 
 [[shots.pages]]
 name = "now-work"
 path = "/?tab=now&demo=full"
+demo_only = true
 
 [[shots.pages]]
 name = "now-break"
 path = "/?tab=now&demo=break"
+demo_only = true
 
 [[shots.pages]]
 name = "now-idle"
 path = "/?tab=now&demo=idle"
+demo_only = true
 
 [[shots.pages]]
 name = "now-paused"
 path = "/?tab=now&demo=paused"
+demo_only = true
 
 [[shots.pages]]
 name = "now-override"
 path = "/?tab=now&demo=override"
+demo_only = true
 
 [[shots.pages]]
 name = "now-empty"
 path = "/?tab=now&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "now-error"
 path = "/?tab=now&demo=error"
+demo_only = true
 
 [[shots.pages]]
 name = "day-work-day"
 path = "/?tab=day&template=Work+day"
+demo_only = true
 
 [[shots.pages]]
 name = "day-light-day"
 path = "/?tab=day&template=Light+day"
+demo_only = true
 
 [[shots.pages]]
 name = "day-off-empty-template"
 path = "/?tab=day&template=Off"
+demo_only = true
 
 [[shots.pages]]
 name = "day-fresh-install"
 path = "/?tab=day&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "day-block-deep-work"
 path = "/?tab=day&template=Work+day&dialog=block&block=2"
+demo_only = true
 
 [[shots.pages]]
 name = "day-block-no-pomodoros"
 path = "/?tab=day&template=Work+day&dialog=block&block=0"
+demo_only = true
 
 [[shots.pages]]
 name = "day-block-new"
 path = "/?tab=day&template=Work+day&dialog=block&block=new"
+demo_only = true
 
 [[shots.pages]]
 name = "day-block-overlap-error"
 path = "/?tab=day&template=Work+day&dialog=block&block=0&start=09:00&end=10:30"
+demo_only = true
 actions = ["click:#blockForm button.primary"]
 
 [[shots.pages]]
@@ -122,6 +144,7 @@ path = "/?tab=week"
 [[shots.pages]]
 name = "week-fresh-install"
 path = "/?tab=week&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "playlists"
@@ -130,6 +153,7 @@ path = "/?tab=playlists"
 [[shots.pages]]
 name = "playlists-fresh-install"
 path = "/?tab=playlists&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "playlists-name-dialog"
@@ -146,11 +170,30 @@ path = "/?tab=lights"
 [[shots.pages]]
 name = "lights-fresh-install"
 path = "/?tab=lights&demo=empty"
+demo_only = true
 
 [[shots.pages]]
 name = "lights-all-bulbs-down"
 path = "/?tab=lights&demo=error"
+demo_only = true
 
 [[shots.pages]]
 name = "lights-name-dialog"
 path = "/?tab=lights&dialog=name"
+
+# the real data, as before: the demo pages above need the made-up scenarios
+[[shots.pages]]
+name = "live-remote"
+path = "/#remote"
+live_only = true
+
+[[shots.pages]]
+name = "live-now"
+path = "/#now"
+live_only = true
+
+[[shots.pages]]
+name = "live-day"
+path = "/#day"
+live_only = true
+
