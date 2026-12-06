@@ -62,12 +62,15 @@ def launch_claude(pane, line):
     return False
 
 
-BACKGROUND_RE = re.compile(r"\b\d+ (?:monitors?\b|background (?:commands?|tasks?|shells?)\b|shells?\b)|monitors? still running|background (?:command|task)s? (?:still )?running", re.I)
+# Claude Code's footer (the last line of the pane) lists what runs in the background, captured from real panes: "⏵⏵ bypass permissions on · 1 shell · ↓ to manage",
+# "auto mode on · 3 shells · esc to interrupt · ↓ to manage"; it is gone when they end. The "· 1 shell still running" of the "done" line stays in the scrollback
+# afterwards, and "Ran 5 shell commands" / "Running 1 shell command…" are tool summaries: neither counts.
+BACKGROUND_RE = re.compile(r"· \d+ (?:shells?|monitors?|background (?:commands?|tasks?|shells?))\b(?! commands?)(?:,[^·]*)?\s*(?:·|$)", re.I)
 
 
 def background_running(wsess):
-    """True when the bottom of the worker's pane says Claude has a background command or monitor running ("1 monitor still running", "1 shell")."""
-    return bool(BACKGROUND_RE.search(pane_tail(f"={wsess}:", 6)))
+    """True when the footer of the worker's pane says Claude has a background shell or monitor running."""
+    return bool(BACKGROUND_RE.search(pane_tail(f"={wsess}:", 1)))
 
 
 def worker_state(name):
@@ -146,9 +149,13 @@ def cmd_work(a):
     return 0
 
 
+REPORT_GRACE = 30                                           # seconds `wait` gives the Stop hook to write the report after the state says finished
+
+
 def cmd_wait(a):
     """hyperbeam wait NAME [NAME...] [--timeout S]: block until each worker's Claude has finished (the Stop hook's state), then print each report's path.
-    Exit 0 all finished, 1 timeout, 2 a worker is blocked (a question, or a prompt unanswered for BLOCKED_GRACE seconds), its session ended or it died (pane back at the shell)."""
+    Exit 0 all finished, 1 timeout, 2 a worker is blocked (a question, or a prompt unanswered for BLOCKED_GRACE seconds), its session ended, it died (pane back at the shell)
+    or it finished but no report appeared (then the pane's last lines and the transcript path are printed)."""
     deadline = time.time() + a.timeout if a.timeout else None
     pending, code, seen, asking = list(dict.fromkeys(a.names)), 0, {}, {}
     for n in pending:
@@ -163,13 +170,21 @@ def cmd_wait(a):
             else:
                 asking.pop(n, None)
             rep = newest_report(n, rec.get("sent", rec.get("time", 0))) if st in ("finished", "ended", "blocked", "dead") else None
-            if st == "working" or (st == "finished" and not rep and time.time() - seen.setdefault(n, time.time()) < 30):
+            if st == "working" or (st == "finished" and not rep and time.time() - seen.setdefault(n, time.time()) < REPORT_GRACE):
                 continue                                    # the report is written just after the state: give it a moment
             pending.remove(n)
             if st in ("blocked", "ended", "dead"):
                 code = max(code, 2)
             if st == "dead":
                 print(f"{n}: the worker died: Claude is not running in {worker_sess(n)} (its pane is at the shell). Last lines of the pane:\n{pane_tail(f'={worker_sess(n)}:', 15)}", flush=True)
+            if st == "finished" and not rep:
+                code = max(code, 2)                         # the report write failed, or never ran: the manager must look
+                try:
+                    tp = (project_dir(n) / "worker" / "transcript").read_text().strip()
+                except OSError:
+                    tp = ""
+                print(f"{n}: no report appeared {REPORT_GRACE:.0f} s after the worker finished. Last lines of the pane:\n{pane_tail(f'={worker_sess(n)}:', 15)}\ntranscript: {tp or '(unknown)'}", flush=True)
+                continue
             print(f"{n}: {rep or '(no report: worker ' + st + (': ' + detail if detail else '') + ')'}", flush=True)
         if pending:
             if deadline and time.time() > deadline:
@@ -204,7 +219,9 @@ def cmd_send(a):
 
 
 def cmd_close(a):
-    """hyperbeam close NAME: end the worker session claude-NAME. Never the user's session NAME."""
+    """hyperbeam close NAME: end the worker session claude-NAME. Never the user's session NAME. Clean worktrees under ~/.cache/hyperbeam-work whose branch is merged or
+    pushed are removed; dirty or unpushed ones are listed, not touched."""
+    left = []
     wsess = worker_sess(a.name)
     if not session_exists(wsess):
         sys.exit(f"hyperbeam close: {a.name} has no worker")
@@ -215,10 +232,14 @@ def cmd_close(a):
     try:                                                    # the worker's merged, clean worktrees go with it; quietly, never a reason to fail
         path = known_path(a.name)
         if (Path(path) / ".git").exists():
-            tidy_apply(path, tidy_plan(path, worktrees_only=True), lambda s: None)
+            plan = tidy_plan(path, worktrees_only=True)
+            tidy_apply(path, plan, lambda s: None)
+            left = plan["skipped"]
     except Exception:
-        pass
+        left = []
     print(f"{a.name}: worker closed (reports stay in {reports_dir(a.name)}/)")
+    for what, why in left:                                  # dirty or unpushed: not touched, the manager decides
+        print(f"  left in place: {what} ({why})")
     return 0
 
 
@@ -304,6 +325,10 @@ def cmd_worker_report(_):
         return 0
     try:
         (Path(os.environ.get("HB_STATE", "")) / "claude").write_text("waiting finished responding\n")
+    except OSError:
+        pass
+    try:                                                     # `wait` names it when no report follows
+        (Path(os.environ.get("HB_STATE", "")) / "transcript").write_text(hook.get("transcript_path") or "")
     except OSError:
         pass
     sf = Path(os.environ.get("HB_STATE", "")) / "started.json"
@@ -466,6 +491,7 @@ def tidy_plan(path, worktrees_only=False):
         return plan
     plan["main"] = main
     merged = lambda ref: _g(path, "merge-base", "--is-ancestor", ref, main)[0] == 0
+    pushed = lambda b: _g(path, "merge-base", "--is-ancestor", b, f"origin/{b}")[0] == 0     # origin/<b> exists and has everything of b
     current = _g(path, "symbolic-ref", "--short", "HEAD")[1]
     root = WORK_ROOT.resolve()
     taken = {}                                              # branch -> worktree dir, for the checked-out branches
@@ -488,8 +514,8 @@ def tidy_plan(path, worktrees_only=False):
                     plan["skipped"].append((str(d), "worktree on a detached HEAD"))
                 elif _g(d, "status", "--porcelain")[1]:
                     plan["skipped"].append((str(d), "worktree has uncommitted changes"))
-                elif not merged(b):
-                    plan["skipped"].append((str(d), f"branch {b} is not merged"))
+                elif not (merged(b) or (worktrees_only and pushed(b))):     # `close` also takes a worktree whose branch is pushed (the PR is open)
+                    plan["skipped"].append((str(d), f"branch {b} is not merged" + ("" if not worktrees_only else " or pushed")))
                 else:
                     plan["worktrees"].append((d, b))
                     removing.add(b)
