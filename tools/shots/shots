@@ -95,6 +95,8 @@ CHECKS_JS = r"""
     }
     return {left: l, top: t, right: rt, bottom: b, width: rt - l, height: b - t};
   };
+  // the closest fixed or sticky layer an element is (inside)
+  const stuck = (el) => { for (let p = el; p && p !== document.documentElement; p = p.parentElement) { const q = getComputedStyle(p).position; if (q === 'fixed' || q === 'sticky') return p; } return null; };
   const boxes = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let t; (t = walker.nextNode());) {
@@ -114,10 +116,24 @@ CHECKS_JS = r"""
       if (w <= 2 || h <= 2) continue;
       const small = Math.min(a.r.width * a.r.height, b.r.width * b.r.height);
       if (w * h > 0.3 * small) {
-        const za = getComputedStyle(a.el).position, zb = getComputedStyle(b.el).position;
-        if (za === 'fixed' || zb === 'fixed') continue;             // a sticky bar over scrolled content is normal
+        if (stuck(a.el) || stuck(b.el)) continue;             // a fixed or sticky layer over scrolled content is normal (see the tap-target check below)
         add('overlap', a.el, `text "${a.text}" overlaps "${b.text}" in ${sel(b.el)} (${Math.round(w)}x${Math.round(h)}px)`); n++;
       }
+    }
+  }
+
+  // 3b. a fixed layer (not a full-screen one) covering a tap target in the first viewport: a bubble over a button
+  n = 0;
+  const taps = vis.filter(e => e.matches('a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=tab], [onclick]'));
+  for (const f of vis.filter(e => getComputedStyle(e).position === 'fixed' && getComputedStyle(e).pointerEvents !== 'none' && !layers.includes(e) && !stuck(e.parentElement))) {
+    for (const t of taps) {
+      if (n >= opts.max) break;
+      if (f.contains(t) || stuck(t)) continue;
+      const r = t.getBoundingClientRect();
+      if (r.top >= innerHeight || r.bottom <= 0) continue;
+      const cx = r.left + r.width / 2, cy = (Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2;   // the middle of its part in the first viewport
+      const hit = document.elementFromPoint(cx, cy);
+      if (hit && f.contains(hit)) { add('overlap', f, `fixed ${sel(f)} covers the middle of the tap target ${sel(t)} in the first viewport`); n++; }
     }
   }
 
