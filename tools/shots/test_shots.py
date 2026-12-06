@@ -63,6 +63,9 @@ class Browser(unittest.TestCase):
         self.assertNotIn("overlap", self.kinds("sticky", "phone"))
         self.assertIn("overlap", self.kinds("fixedcover", "desktop"))
         self.assertIn("overlap", self.kinds("fixedcover", "phone"))
+        whys = [f["why"] for f in self.findings if f["page"] == "fixedcover"]
+        self.assertTrue(any("bubble" in w for w in whys))
+        self.assertFalse(any("undermenu" in w for w in whys))     # an open menu (role=menu) over a button is not reported
 
     def test_tiny_button_and_small_text(self):
         f = [x for x in self.findings if x["page"] == "tiny"]

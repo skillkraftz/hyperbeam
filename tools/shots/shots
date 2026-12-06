@@ -125,7 +125,13 @@ CHECKS_JS = r"""
   // 3b. a fixed layer (not a full-screen one) covering a tap target in the first viewport: a bubble over a button
   n = 0;
   const taps = vis.filter(e => e.matches('a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=tab], [onclick]'));
-  for (const f of vis.filter(e => getComputedStyle(e).position === 'fixed' && getComputedStyle(e).pointerEvents !== 'none' && !layers.includes(e) && !stuck(e.parentElement))) {
+  // only persistent layers count: not an open popup or menu (by role or class), not a layer the page's actions opened (it was not fixed when the page loaded)
+  const popupish = (e) => { for (let p = e; p && p !== document.body; p = p.parentElement) {
+    if (p.matches('[role=menu],[role=listbox],[role=dialog],[role=tooltip],[role=menuitem],dialog,[popover]')) return true;
+    if ([...p.classList].some(c => /popup|dropdown|datepicker|popover|tooltip|modal|listbox/i.test(c) || c === 'menu' || c === 'is-open')) return true;
+  } return false; };
+  const pre = window.__hbFixedAtLoad;
+  for (const f of vis.filter(e => getComputedStyle(e).position === 'fixed' && getComputedStyle(e).pointerEvents !== 'none' && !layers.includes(e) && !stuck(e.parentElement) && !popupish(e) && (!pre || pre.has(e)))) {
     for (const t of taps) {
       if (n >= opts.max) break;
       if (f.contains(t) || stuck(t)) continue;
@@ -220,6 +226,7 @@ def shoot(pw, base, pages, out):
                 except Exception:
                     pass
                 page.wait_for_timeout(600)
+                page.evaluate("() => { window.__hbFixedAtLoad = new WeakSet([...document.querySelectorAll('body *')].filter(e => getComputedStyle(e).position === 'fixed')); }")
                 for act in pg.get("actions", []):
                     try:
                         run_action(page, act)
