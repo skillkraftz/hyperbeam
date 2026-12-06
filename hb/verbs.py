@@ -149,7 +149,7 @@ def verb_update(name, path, say, since=None):
                 return 1
     if changed:
         if not restart_services(name, say):
-            say("no running service windows to restart")
+            say("no service windows of hyperbeam's to restart" + (" (the project's own update restarts what it manages, e.g. a systemd service)" if own else ""))
     else:
         say("nothing changed: nothing installed, no services restarted")
     _record_commit(name, path)

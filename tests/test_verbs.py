@@ -107,6 +107,16 @@ class UpdateOwn(UpdateBase):
         rc, lines = self.merge_then_update(["app.py"])
         self.assertEqual((rc, self.installs, self.restarts), (0, ["make update"], ["proj"]))
 
+    def test_no_service_windows_message_names_the_own_update(self):
+        hb.restart_services = lambda n, say: 0
+        rc, lines = self.merge_then_update(["app.py"])
+        self.assertTrue(any("own update" in l and "systemd" in l for l in lines), lines)
+        self.own = None
+        self.repo.merge_pr(7, ["uv.lock"])
+        self.repo.git("pull", "-q", "--ff-only")
+        rc, lines = self.update(since=self.repo.git("rev-parse", "HEAD~1"))
+        self.assertTrue(any("no service windows" in l and "own update" not in l for l in lines), lines)
+
     def test_manual_pull_still_runs_it_once(self):
         self.update()                                          # records the commit
         self.installs.clear()

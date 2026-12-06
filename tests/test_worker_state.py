@@ -1,0 +1,70 @@
+"""worker_state: a finished worker is not "finished" right after `send` until Claude took the prompt, nor while a background task or monitor still runs.
+Runs in the lab: `hyperbeam hyperbeam test`."""
+import json
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from common import hb
+
+
+class WorkerState(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        names = ("DATA_DIR", "session_exists", "pane_dead", "pane_tail")
+        old = {k: getattr(hb, k) for k in names}
+        self.addCleanup(lambda: [setattr(hb, k, v) for k, v in old.items()])
+        hb.DATA_DIR = self.tmp
+        hb.session_exists = lambda s: True
+        hb.pane_dead = lambda s: False
+        self.pane = "$ \n"
+        hb.pane_tail = lambda target, n=50: self.pane
+        self.wd = hb.worker_dir("proj")
+        self.rec = {"time": time.time() - 100, "reported": time.time() - 50}
+        self.set("waiting finished responding\n")
+
+    def set(self, txt, **rec):
+        self.rec.update(rec)
+        (self.wd / "started.json").write_text(json.dumps(self.rec))
+        (self.wd / "claude").write_text(txt)
+
+    def state(self):
+        return hb.worker_state("proj")[0]
+
+    def test_plain_finished(self):
+        self.assertEqual(self.state(), "finished")
+
+    def test_old_stop_after_send_is_not_the_answer(self):
+        self.set("waiting finished responding\n", sent=time.time())      # a stale Stop overwrote send's "working" before Claude took the prompt
+        self.assertEqual(self.state(), "working")
+        self.set("waiting finished responding\n", prompted=time.time() + 1)
+        self.assertEqual(self.state(), "finished")
+
+    def test_background_task_or_monitor_means_working(self):
+        for line in ("  1 monitor still running", "  2 monitors still running", "  1 background command running", "  1 shell"):
+            self.pane = "answer\n" + line + "\n"
+            self.assertEqual(self.state(), "working", line)
+            self.assertIn("background", hb.worker_state("proj")[1])
+        self.pane = "all done, 3 files changed\n"
+        self.assertEqual(self.state(), "finished")
+
+    def test_prompt_hook_records_prompted_only_for_the_workers_session(self):
+        import io, sys
+        os.environ["HB_STATE"] = str(self.wd)
+        self.addCleanup(os.environ.pop, "HB_STATE", None)
+        old = sys.stdin
+        self.addCleanup(setattr, sys, "stdin", old)
+        for sid, expect in (("A", True), ("nested", False)):
+            self.rec.pop("prompted", None)
+            self.set("working\n")
+            sys.stdin = io.StringIO(json.dumps({"session_id": sid}))
+            hb.cmd_worker_prompt(None)
+            self.assertEqual("prompted" in json.loads((self.wd / "started.json").read_text()), expect, sid)
+
+
+if __name__ == "__main__":
+    unittest.main()
