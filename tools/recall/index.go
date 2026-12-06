@@ -119,8 +119,14 @@ func reindex(db *sql.DB, full bool) (stats, error) {
 		size, mtime, off int64
 		tail             string
 	}
+	// One writer at a time, from the first read: two runs (a search's auto-index and `recall index`) used to read the same old offsets and both append the same lines.
+	tx, err := db.Begin()
+	if err != nil {
+		return st, err
+	}
+	defer tx.Rollback()
 	old := map[string]oldFile{}
-	rows, err := db.Query(`SELECT path, size, mtime, off, coalesce(tail,'') FROM files`)
+	rows, err := tx.Query(`SELECT path, size, mtime, off, coalesce(tail,'') FROM files`)
 	if err != nil {
 		return st, err
 	}
@@ -137,13 +143,15 @@ func reindex(db *sql.DB, full bool) (stats, error) {
 	var todo []fileInfo
 	isWeb := func(p string) bool { return strings.HasSuffix(p, ".zip") || filepath.Base(p) == "conversations.json" }
 	webGone := false // a removed export may have been the copy that won the dedupe below: the others are read again
+	for _, f := range found {
+		seen[f.path] = true
+	}
 	for p := range old {
-		if !seenPath(found, p) && isWeb(p) {
+		if !seen[p] && isWeb(p) {
 			webGone = true
 		}
 	}
 	for _, f := range found {
-		seen[f.path] = true
 		o, ok := old[f.path]
 		if !full && !(webGone && f.kind == "web") && ok && o.size == f.size && o.mtime == f.mtime {
 			st.same++
@@ -180,11 +188,6 @@ func reindex(db *sql.DB, full bool) (stats, error) {
 	}
 	go func() { wg.Wait(); close(results) }()
 
-	tx, err := db.Begin()
-	if err != nil {
-		return st, err
-	}
-	defer tx.Rollback()
 	for _, p := range gone {
 		dropFile(tx, p)
 		st.removed++
@@ -225,15 +228,6 @@ func reindex(db *sql.DB, full bool) (stats, error) {
 		}
 	}
 	return st, tx.Commit()
-}
-
-func seenPath(found []fileInfo, p string) bool {
-	for _, f := range found {
-		if f.path == p {
-			return true
-		}
-	}
-	return false
 }
 
 func dropFile(tx *sql.Tx, p string) {

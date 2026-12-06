@@ -25,14 +25,38 @@ def parse_night(text):
     for l in text.splitlines():
         if l.strip().lower() == "## done":
             in_done = True
-        elif l.startswith("- ["):
-            (done if in_done else open_).append(l[6:].strip() if l[3:6] in ("x] ", " ] ", "X] ") else l[2:].strip())
+        elif in_done and l.startswith("- ["):
+            done.append(l[6:].strip() if l[3:6] in ("x] ", " ] ", "X] ") else l[2:].strip())
+        elif not in_done and l.startswith("- [ ] "):           # exactly what night_done numbers: a ticked or link line above Done is not an open item
+            open_.append(l[6:].strip())
     return open_, done
+
+
+def night_write(f, lines):
+    """Replace the night list in one step (a reader never sees half a file)."""
+    tmp = f.with_name(f.name + ".tmp")
+    tmp.write_text("\n".join(lines) + "\n")
+    os.replace(tmp, f)
+
+
+def night_locked(f, fn):
+    """fn() with an exclusive lock on the list's folder: `night add` (the user) and `night done` (the manager) may run together."""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(f.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fn()
+    finally:
+        os.close(fd)
 
 
 def night_add(text, by="andy", today=None, f=None):
     """Append `- [ ] text  (added DATE by BY)` after the last open item (before `## Done`). -> the line."""
     f = Path(f or night_file())
+    return night_locked(f, lambda: _night_add(f, text, by, today))
+
+
+def _night_add(f, text, by, today):
     line = f"- [ ] {' '.join(text.split())}  (added {today or time.strftime('%F')} by {by})"
     lines = f.read_text().splitlines() if f.exists() else ["# Night list", "", "## Done"]
     if not any(l.strip().lower() == "## done" for l in lines):
@@ -41,14 +65,21 @@ def night_add(text, by="andy", today=None, f=None):
     last = max([i for i, l in enumerate(lines[:d]) if l.startswith("- [")], default=None)
     at = last + 1 if last is not None else d
     lines[at:at] = [line] if last is not None else [line, ""]
-    f.write_text("\n".join(lines) + "\n")
+    night_write(f, lines)
     return line
 
 
 def night_done(n, result, today=None, f=None):
     """Move open item number n (1-based) to `## Done` as `- [x] text — done DATE: result`. -> the new line, or None if there is no such item."""
     f = Path(f or night_file())
-    lines = f.read_text().splitlines()
+    return night_locked(f, lambda: _night_done(f, n, result, today))
+
+
+def _night_done(f, n, result, today):
+    try:
+        lines = f.read_text().splitlines()
+    except OSError:                                         # no list yet: no such item
+        return None
     d = next((i for i, l in enumerate(lines) if l.strip().lower() == "## done"), len(lines))
     items = [i for i, l in enumerate(lines[:d]) if l.startswith("- [ ] ")]
     if not 1 <= n <= len(items):
@@ -60,7 +91,7 @@ def night_done(n, result, today=None, f=None):
         lines += ["", "## Done"]
     d = next(i for i, l in enumerate(lines) if l.strip().lower() == "## done")
     lines.insert(d + 1, new)
-    f.write_text("\n".join(lines) + "\n")
+    night_write(f, lines)
     return new
 
 
@@ -373,7 +404,7 @@ def cmd_night(a):
         print(night_add(" ".join(a.text), a.by))
         return 0
     if a.action == "done":
-        if len(a.text) < 2 or not a.text[0].isdigit():
+        if len(a.text) < 2 or not (a.text[0].isascii() and a.text[0].isdigit()):
             print("night done: N RESULT (N from `hyperbeam night list`)")
             return 2
         r = night_done(int(a.text[0]), " ".join(a.text[1:]))

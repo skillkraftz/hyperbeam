@@ -1,6 +1,9 @@
 """The manager's shifts: the night list (parse, add, done), the shift windows and --now, the stop on usage >= 85, manager-state.json, the timer units, the role sections.
 Pastes are mocked (listen's tests cover the paste itself). Runs in the lab: `hyperbeam hyperbeam test`."""
+import io
 import json
+import types
+from contextlib import redirect_stdout
 import os
 import tempfile
 import time
@@ -62,6 +65,22 @@ class Shift(unittest.TestCase):
         self.night.unlink()
         hb.night_add("first", today="2026-12-05")
         self.assertEqual(hb.parse_night(self.night.read_text()), (["first  (added 2026-12-05 by andy)"], []))
+
+    def test_night_numbers_match_and_odd_files(self):
+        # `list` and `done N` count the same lines: a ticked or link line above Done is not an open item
+        self.night.write_text("# Night\n\n- [x] old tick\n- [a link](http://x) about things\n- [ ] one\n- [ ] two\n\n## Done\n- [x] earlier\n")
+        items, done = hb.parse_night(self.night.read_text())
+        self.assertEqual(items, ["one", "two"])
+        self.assertEqual(done, ["earlier"])
+        self.assertIn("- [x] two — done", hb.night_done(2, "ok", today="2026-12-06"))
+        self.assertEqual(hb.parse_night(self.night.read_text())[0], ["one"])
+        self.assertFalse(self.night.with_name("night.md.tmp").exists())
+        self.night.unlink()
+        self.assertIsNone(hb.night_done(1, "x"))             # no list at all: no crash
+        self.assertFalse(self.night.exists())
+        a = types.SimpleNamespace(action="done", text=["\u00b2", "x"])
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(hb.cmd_night(a), 2)             # a digit int() cannot read
 
     def test_windows(self):
         self.assertTrue(hb.in_window("night", "02:00"))

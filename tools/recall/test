@@ -121,4 +121,13 @@ python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w'); z.write(sys.
 "$t" index >/dev/null; [ "$(hits)" = 1 ] || fail "web duplicated with zip: $(hits)"
 "$t" index --full >/dev/null; [ "$(hits)" = 1 ] || fail "web duplicated after full: $(hits)"
 rm "$tmp/mgr/inbox/export/conversations.json"; "$t" index >/dev/null; [ "$(hits)" = 1 ] || fail "web lost after json removed: $(hits)"
+# odd operators in a query are dropped, not an FTS syntax error
+for q in 'zebra AND' 'NOT zebra' 'OR OR zebra' 'AND'; do out=$("$t" search "$q" 2>&1) && rc=0 || rc=$?; [ "$rc" != 1 ] || fail "query '$q' crashed: $out"; hasnt "$out" "syntax"; done
+# a hyphenated branch or decision name is searchable, a capitalised token is still masked
+printf '# Names\nbranch audit-recall-lab-night-2026-12-06-x1 and token Zk3-Qw9-Lm2-Xp7-Rt5-Vb8-Hn4-Jd6-Ys1\n' > "$tmp/mgr/names.md"
+has "$(S 'audit-recall-lab-night-2026-12-06-x1' --source notes)" "names.md"; hasnt "$(S 'branch' --source notes)" "Zk3-Qw9"
+# two indexes at once (a search's auto-index and a timer) never read the same appended lines twice
+for i in 1 2 3; do echo '{"type":"assistant","timestamp":"2026-11-10T09:09:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"concurrent hippo '$i'"}]}}' >> "$J"; done
+"$t" index >/dev/null 2>&1 & "$t" index >/dev/null 2>&1 & "$t" search hippo >/dev/null 2>&1 & wait
+[ "$(S hippo --source code --limit 50 | grep -c '^#')" = 3 ] || fail "concurrent index duplicated units: $(S hippo --source code --limit 50)"
 echo "PASS recall"

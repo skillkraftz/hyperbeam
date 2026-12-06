@@ -71,3 +71,15 @@ class ShotDir(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LabRunWithoutWhy(unittest.TestCase):
+    def test_refused_before_anything_is_synced_or_wiped(self):
+        """`lab run --fresh` without --why used to empty the project's copy in the lab and install pnpm and chromium, and only then refuse."""
+        from unittest import mock
+        a = types.SimpleNamespace(action="run", cmd=["--", "true"], why="", dir=None, name=None, fresh=True, timeout=5)
+        err = io.StringIO()
+        with mock.patch.object(hb, "lab_ready", return_value=None), mock.patch.object(hb.subprocess, "run", side_effect=AssertionError("touched the lab")), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(hb.cmd_lab(a), 2)
+        self.assertIn("--why is needed", err.getvalue())

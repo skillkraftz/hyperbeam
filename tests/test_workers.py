@@ -510,11 +510,31 @@ class Tidy(unittest.TestCase):
         self.assertIn("dirty", refs)                         # still checked out
         self.assertNotIn("done", refs)
 
+    def started(self, refs):
+        (self.work / "pd" / "worker").mkdir(parents=True, exist_ok=True)
+        (self.work / "pd" / "worker" / "started.json").write_text(json.dumps({"time": 1, "refs": refs}))
+
+    def test_close_leaves_another_workers_worktree_alone(self):
+        self.setup_known()
+        self.repo.git("branch", "mine", "main")
+        self.repo.git("branch", "theirs", "main")
+        mine, theirs = self.work / "mine", self.work / "theirs"
+        self.repo.git("worktree", "add", "-q", str(mine), "mine")
+        self.repo.git("worktree", "add", "-q", str(theirs), "theirs")
+        self.started({r: s for r, s in hb.git_refs(self.repo.r).items() if r != "refs/heads/mine"})   # "mine" was created after the worker started
+        with mock.patch.object(hb, "session_exists", lambda s: True), mock.patch.object(hb, "project_dir", lambda n: self.work / "pd"), \
+                mock.patch.object(hb, "tmux", lambda *a, check=True: types.SimpleNamespace(stdout="HB_WORKER=1\n", returncode=0)), redirect_stdout(io.StringIO()) as out:
+            hb.cmd_close(types.SimpleNamespace(name="r"))
+        self.assertFalse(mine.exists())
+        self.assertTrue(theirs.exists())
+        self.assertNotIn("theirs", out.getvalue())
+
     def test_close_removes_the_merged_worktree_quietly(self):
         self.setup_known()
         self.repo.git("branch", "done", "main")
         wt = self.work / "done"
         self.repo.git("worktree", "add", "-q", str(wt), "done")
+        self.started({})
         with mock.patch.object(hb, "session_exists", lambda s: True), mock.patch.object(hb, "project_dir", lambda n: self.work / "pd"), \
                 mock.patch.object(hb, "tmux", lambda *a, check=True: types.SimpleNamespace(stdout="HB_WORKER=1\n", returncode=0)), redirect_stdout(io.StringIO()) as out:
             hb.cmd_close(types.SimpleNamespace(name="r"))
@@ -536,6 +556,7 @@ class Tidy(unittest.TestCase):
         self.repo.commit("only here")
         self.repo.git("checkout", "-q", "main")
         self.repo.git("worktree", "add", "-q", str(local), "unpushed")
+        self.started({})
         with mock.patch.object(hb, "session_exists", lambda s: True), mock.patch.object(hb, "project_dir", lambda n: self.work / "pd"), \
                 mock.patch.object(hb, "tmux", lambda *a, check=True: types.SimpleNamespace(stdout="HB_WORKER=1\n", returncode=0)), redirect_stdout(io.StringIO()) as out:
             hb.cmd_close(types.SimpleNamespace(name="r"))
