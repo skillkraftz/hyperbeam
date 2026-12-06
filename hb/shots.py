@@ -34,8 +34,17 @@ def shots_dest(name, now=None):
     return SHOTS_DIR / name / time.strftime("%Y-%m-%d-%H%M", now or time.localtime())
 
 
+def worktree_of(proj, path):
+    """PATH resolved if it is a git checkout sharing the repository of PROJ (a worktree of it), else None."""
+    def common(d):
+        r = subprocess.run(["git", "-C", str(d), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+        return Path(r.stdout.strip()).resolve() if r.returncode == 0 and r.stdout.strip() else None
+    a, b = common(path), common(proj)
+    return Path(path).resolve() if a and a == b else None
+
+
 def cmd_shots(a):
-    """hyperbeam shots PROJECT [--live|--demo] [--zip] [--readme]: see CLAUDE.md / docs/REFERENCE.md. Output: ~/.local/share/hyperbeam/shots/PROJECT/DATE-TIME/ (+ `latest`)."""
+    """hyperbeam shots PROJECT [--live|--demo] [--zip] [--readme] [--dir WORKTREE]: see CLAUDE.md / docs/REFERENCE.md. Output: ~/.local/share/hyperbeam/shots/PROJECT/DATE-TIME/ (+ `latest`)."""
     name = a.project
     man = load_manifests().get(name)
     if man is None:
@@ -50,6 +59,15 @@ def cmd_shots(a):
     if not proj.is_dir():
         print(f"hyperbeam shots: {proj} is not a folder", file=sys.stderr)
         return 2
+    if getattr(a, "dir", None):
+        if not a.demo:
+            print("hyperbeam shots: --dir needs --demo (the running app is main's, not the branch's)", file=sys.stderr)
+            return 2
+        wt = worktree_of(proj, Path(os.path.expanduser(a.dir)))
+        if wt is None:
+            print(f"hyperbeam shots: {a.dir} is not a git worktree of {name}'s repository ({proj})", file=sys.stderr)
+            return 2
+        proj = wt
     dest = shots_dest(name)
     out_in_lab = f"{LAB_HOME}/shots-out/{name}/{dest.name}"
     cmd = ["--", f"{LAB_HOME}/tools/shots/shots", "--spec", json.dumps(spec), "--out", out_in_lab]

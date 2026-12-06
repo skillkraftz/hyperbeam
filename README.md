@@ -56,7 +56,7 @@ hyperbeam itself in `~/projects/hyperbeam`, on branches, like any project.
 ![A worker's report](docs/img/report.png)
 
 ## Pictures of web projects (`hyperbeam shots`)
-`hyperbeam shots moneybeam` opens the pages listed in `projects/moneybeam.toml` (`[shots]`) in headless Chromium, in the lab, at phone size (384x824) and desktop size, and saves full-page pictures, two contact sheets (`sheet-phone.png`, `sheet-desktop.png`) and a list of layout problems (`checks.md`: sideways scroll, text on text, tap targets under 40 px, tiny text) in `~/.local/share/hyperbeam/shots/moneybeam/<date>/` (never in git: they show your real data). `--zip` adds `screenshots.zip`, `--readme` a `readme-compare.png` of each README picture next to the page as it looks now, `--demo` uses the project's made-up-data command instead of the running app.
+`hyperbeam shots moneybeam` opens the pages listed in `projects/moneybeam.toml` (`[shots]`) in headless Chromium, in the lab, at phone size (384x824) and desktop size, and saves full-page pictures, two contact sheets (`sheet-phone.png`, `sheet-desktop.png`) and a list of layout problems (`checks.md`: sideways scroll, text on text, tap targets under 40 px, tiny text) in `~/.local/share/hyperbeam/shots/moneybeam/<date>/` (never in git: they show your real data). `--zip` adds `screenshots.zip`, `--readme` a `readme-compare.png` of each README picture next to the page as it looks now, `--demo` uses the project's made-up-data command instead of the running app; `--demo --dir PATH` runs it from a worktree of the project (a branch's after-pictures).
 
 ## More
 Roadmap: [IDEAS.md](IDEAS.md) · the map: [docs/SYSTEM.md](docs/SYSTEM.md) · details: [docs/REFERENCE.md](docs/REFERENCE.md) · the why: [docs/decisions/](docs/decisions/) ·

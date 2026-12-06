@@ -27,6 +27,7 @@
 - If you change user-facing behaviour, update the README in the same PR.
 - UI changes: before/after pictures at phone width (384 px) and desktop if it changed, made-up data only, embedded in the PR description with commit-SHA URLs
   (`https://raw.githubusercontent.com/OWNER/REPO/<commit sha>/docs/img/x.png`), never a branch name: branches are deleted on merge.
+  Web projects: `hyperbeam shots NAME --demo` from main for before-pictures, `hyperbeam shots NAME --demo --dir ~/.cache/hyperbeam-work/<branch>` (your worktree) for after-pictures; no one-off picture scripts.
 - Final message: branch, PR URL, what changed, what you tested and how, what's untested, what
   the user should test.
 - Notes about problems the user must handle (e.g. a leaked key and how to rotate it) go in
