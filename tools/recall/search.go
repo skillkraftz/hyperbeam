@@ -54,7 +54,19 @@ func ftsQuery(q string) string {
 		}
 		out = append(out, w)
 	}
-	return strings.Join(out, " ")
+	// FTS5 operators are binary: one first, last or next to another is a syntax error, so such a one is dropped.
+	isOp := func(t string) bool { return t == "AND" || t == "OR" || t == "NOT" }
+	var clean []string
+	for _, t := range out {
+		if isOp(t) && (len(clean) == 0 || isOp(clean[len(clean)-1])) {
+			continue
+		}
+		clean = append(clean, t)
+	}
+	for len(clean) > 0 && isOp(clean[len(clean)-1]) {
+		clean = clean[:len(clean)-1]
+	}
+	return strings.Join(clean, " ")
 }
 
 func cmdSearch(db *sql.DB, args []string) {

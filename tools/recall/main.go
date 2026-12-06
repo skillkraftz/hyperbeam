@@ -48,7 +48,7 @@ func openDB() (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+p+"?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=synchronous(OFF)")
+	db, err := sql.Open("sqlite", "file:"+p+"?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=synchronous(OFF)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, size INTEGER, mtime INTE
 CREATE TABLE IF NOT EXISTS units(id INTEGER PRIMARY KEY, file TEXT, grp TEXT, seq INTEGER, source TEXT, project TEXT, session TEXT, title TEXT, role TEXT, ts INTEGER);
 CREATE INDEX IF NOT EXISTS units_file ON units(file);
 CREATE INDEX IF NOT EXISTS units_grp ON units(grp, seq);
+CREATE INDEX IF NOT EXISTS units_web ON units(session, file) WHERE source='web';
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(text, tokenize='porter unicode61');`)
 	if err == nil {
 		db.Exec(`ALTER TABLE files ADD COLUMN tail TEXT`) // a database made before the column existed; fails harmlessly when it is there

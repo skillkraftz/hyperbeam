@@ -565,6 +565,9 @@ def cmd_lab(a):
               f"  hyperbeam lab run {opt} -- {shlex.join(cmd[:i] + cmd[i + took:])}\n\n"
               f"(if the command itself needs {stray[0].split('=')[0]}, give it as one quoted shell line: hyperbeam lab run -- {shlex.quote(' '.join(cmd))})", file=sys.stderr)
         return 2
+    if not a.why:
+        print("hyperbeam lab run: --why is needed. Give a short reason before the command, e.g.\n\n  hyperbeam lab run --why 'unit tests' -- uv run pytest -q\n\n(it goes in the run log)", file=sys.stderr)
+        return 2
     src = Path(a.dir or os.getcwd()).resolve()
     if src in (Path("/"), Path.home()):
         print(f"refusing to copy {src} into the lab: give the project or worktree directory")
@@ -606,9 +609,6 @@ def cmd_lab(a):
         env["DISPLAY"] = LAB_DISPLAY
     else:
         print("(lab: no virtual display: install xvfb; GUI tests will fail to open)", file=sys.stderr)
-    if not a.why:
-        print("hyperbeam lab run: --why is needed. Give a short reason before the command, e.g.\n\n  hyperbeam lab run --why 'unit tests' -- uv run pytest -q\n\n(it goes in the run log)", file=sys.stderr)
-        return 2
     # Its own session (setsid): the process group is recorded in /srv/hblab/runs/<id>.json while the run is alive. Everything it starts keeps HB_RUN_ID
     # in its environment, which is how `lab stop` finds grandchildren (browsers, dev servers) even if they leave the group.
     script = ('mkdir -p -m700 "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR" "' + str(LAB_HOME) + '/runs"; '

@@ -228,11 +228,13 @@ def cmd_close(a):
     if tmux("show-environment", "-t", f"={wsess}", "HB_WORKER", check=False).stdout.strip() != "HB_WORKER=1":
         sys.exit(f"hyperbeam close: the session {wsess} is not a worker (no HB_WORKER); not touching it")
     tmux("kill-session", "-t", f"={wsess}", check=False)
+    rec = worker_state(a.name)[2]                           # read before the worker's folder goes: its refs at the start say which branches are the worker's
     shutil.rmtree(project_dir(a.name) / "worker", ignore_errors=True)
     try:                                                    # the worker's merged, clean worktrees go with it; quietly, never a reason to fail
         path = known_path(a.name)
-        if (Path(path) / ".git").exists():
-            plan = tidy_plan(path, worktrees_only=True)
+        if (Path(path) / ".git").exists() and rec.get("refs") is not None:
+            mine = {r[len("refs/heads/"):] for r, sha in git_refs(path).items() if r.startswith("refs/heads/") and rec["refs"].get(r) != sha}
+            plan = tidy_plan(path, worktrees_only=True, only=mine)
             tidy_apply(path, plan, lambda s: None)
             left = plan["skipped"]
     except Exception:
@@ -478,9 +480,10 @@ def _g(path, *a):
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
-def tidy_plan(path, worktrees_only=False):
+def tidy_plan(path, worktrees_only=False, only=None):
     """What can go in one repo: {"local": [...], "remote": [...], "worktrees": [(dir, branch)], "skipped": [(what, why)], "main": ref}.
-    Merged means an ancestor of origin/<default branch> (squash merges are not detected, so those stay). Nothing is deleted here."""
+    Merged means an ancestor of origin/<default branch> (squash merges are not detected, so those stay). Nothing is deleted here.
+    `only` (a set of branch names): worktrees of other branches are not looked at (`close`: only the closing worker's own)."""
     plan = dict(local=[], remote=[], worktrees=[], skipped=[], main=None)
     _g(path, "fetch", "-q", "--prune", "origin")
     rc, head, _ = _g(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
@@ -509,7 +512,7 @@ def tidy_plan(path, worktrees_only=False):
             b = block.get("branch")
             if b:
                 taken[b] = d
-            if root in d.resolve().parents:
+            if root in d.resolve().parents and (only is None or b in only):
                 if not b:
                     plan["skipped"].append((str(d), "worktree on a detached HEAD"))
                 elif _g(d, "status", "--porcelain")[1]:

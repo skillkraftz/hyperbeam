@@ -24,10 +24,15 @@ func mask(s string) string {
 	s = reBear.ReplaceAllString(s, "${1}[secret]")
 	s = reKV.ReplaceAllString(s, "${1}[secret]")
 	s = reLong.ReplaceAllStringFunc(s, func(m string) string {
-		if reHex40.MatchString(m) || !strings.ContainsAny(m, "0123456789") || !strings.ContainsAny(strings.ToLower(m), "abcdefghijklmnopqrstuvwxyz") {
+		if isSlug(m) || reHex40.MatchString(m) || !strings.ContainsAny(m, "0123456789") || !strings.ContainsAny(strings.ToLower(m), "abcdefghijklmnopqrstuvwxyz") {
 			return m
 		}
 		return "[secret]"
 	})
 	return s
+}
+
+// isSlug: a lowercase, hyphenated name (a branch, a decision id, a file name) is not a secret; real tokens have capitals, or no hyphens, or are short-segmented noise.
+func isSlug(m string) bool {
+	return strings.Count(m, "-") >= 3 && !strings.ContainsAny(m, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_+=")
 }
