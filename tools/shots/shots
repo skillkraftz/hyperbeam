@@ -20,7 +20,8 @@ SIZES = {
                   user_agent="Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"),
     "desktop": dict(viewport={"width": 1440, "height": 900}),
 }
-MAX_SHEET = 2000          # px, the long side of any sheet
+MARKER = ".shots-out"     # in every output folder the tool made: only folders with it are ever cleared
+MAX_SHEET = 2000         # px, the long side of any sheet
 TILE = {"phone": (280, 900), "desktop": (640, 400)}      # tile image width, max height of the picture part (the rest is cut off)
 LABEL_H = 26
 GAP = 8
@@ -43,7 +44,11 @@ CHECKS_JS = r"""
   };
   const visible = (e) => {
     const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
-    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
+    if (!(r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0')) return false;
+    // screen-reader-only text (.sr-only, .is-sr-only: a clipped 1px box) is not on the page for a person
+    if (cs.position === 'absolute' && (r.width <= 1 || r.height <= 1) && (cs.overflow !== 'visible' || (cs.clip !== 'auto' && cs.clip !== '') || cs.clipPath !== 'none')) return false;
+    if (e.matches('.sr-only, .is-sr-only, .visually-hidden')) return false;
+    return true;
   };
   const add = (kind, e, why) => out.push({kind, selector: typeof e === 'string' ? e : sel(e), why});
   const all = [...document.body.querySelectorAll('*')].filter(e => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'META', 'LINK', 'BR', 'PATH', 'DEFS', 'G', 'TITLE'].includes(e.tagName.toUpperCase()));
@@ -77,6 +82,8 @@ CHECKS_JS = r"""
   // 3. overlapping text: the boxes of text nodes of different elements that cover each other
   // a full-screen layer (modal, sheet) hides the page under it: that text does not count
   const layers = vis.filter(e => { const r = e.getBoundingClientRect(), p = getComputedStyle(e).position; return (p === 'fixed' || p === 'absolute') && r.width >= vw * 0.6 && r.height >= innerHeight * 0.6 && !e.matches('body, html'); });
+  // an open modal <dialog> (its backdrop covers the page) counts as such a layer, whatever its size
+  for (const d of document.querySelectorAll('dialog')) { let m = false; try { m = d.matches(':modal'); } catch (_) {} if (m && visible(d)) layers.push(d); }
   const boxes = [];
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let t; (t = walker.nextNode());) {
@@ -410,11 +417,14 @@ def main(argv=None):
     a = ap.parse_args(argv)
     spec = json.loads(a.spec)
     out = Path(a.out)
-    if out.parent.is_dir():                      # the lab keeps only the latest run's pictures (they may show real data)
+    if out.exists() and not (out / MARKER).exists() and any(out.iterdir()):
+        sys.exit(f"shots: {out} exists and was not made by this tool (no {MARKER}); refusing to use it")
+    if out.parent.is_dir():                      # the lab keeps only the latest run's pictures (they may show real data): only folders this tool made
         for old in out.parent.iterdir():
-            if old.is_dir() and old != out:
+            if old.is_dir() and not old.is_symlink() and old != out and (old / MARKER).is_file():
                 subprocess.run(["rm", "-rf", "--", str(old)])
     out.mkdir(parents=True, exist_ok=True)
+    (out / MARKER).write_text("made by tools/shots/shots; the next run in the same parent folder removes it\n")
     pages = spec["pages"]
     proc = None
     try:

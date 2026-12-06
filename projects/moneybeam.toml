@@ -9,22 +9,280 @@ test = "uv run --group dev pytest"
 version = "moneybeam version"
 help = "moneybeam help"
 # install and update are left out on purpose: both restart moneybeam.service.
-
-# `hyperbeam shots moneybeam`: live data is real money: the pictures stay in ~/.local/share/hyperbeam/shots, never in git or the README.
-# (a README refresh needs a demo command: moneybeam has scripts/demo_shot.py but no "serve the made-up data" command yet.)
+# `hyperbeam shots moneybeam --demo`: made-up data only (`uv run moneybeam demo`). `--live` shoots real money: keep those pictures out of git and the README.
 [shots]
 live_url = "http://127.0.0.1:3120"
+demo = "uv run moneybeam demo --port $PORT"
+demo_timeout = 60
 [shots.readme_images]
 "docs/img/calendar.png" = "calendar"
-"docs/img/calendar-dark.png" = "calendar"
+"docs/img/calendar-dark.png" = "calendar-dark"
+
 
 [[shots.pages]]
 name = "calendar"
 path = "/"
+actions = ["wait:700"]
+
 [[shots.pages]]
-name = "add-bill"
+name = "calendar-dark"
+path = "/?theme=dark"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "calendar-next-month"
+path = "/?month=2026-07"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "calendar-past-month"
+path = "/?month=2026-05"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "day-past-with-actuals"
+path = "/?day=2026-06-05"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "day-future-low-balance"
+path = "/?day=2026-06-24"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "agenda-open"
+path = "/?agenda=1"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "group-business-a"
+path = "/?group=Business%20A"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "group-business-b"
+path = "/?group=Business%20B"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "scenario-open"
+path = "/?scenario=rent-up-no-streaming&month=2026-07"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "scenario-long-name"
+path = "/?scenario=move-to-a-cheaper-place-and-keep-the-car-for-another-year-while-the-kids-finish-school&month=2026-09"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "scenario-delete-armed"
+path = "/?scenario=rent-up-no-streaming&sheet=scn-delete"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "timeline-3-months"
+path = "/?zoom=3"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "timeline-5-years"
+path = "/?zoom=60"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "timeline-past-year"
+path = "/?zoom=-12"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "timeline-tooltip"
 path = "/"
-actions = ["click:#addBill"]
+actions = ["wait:700", "click:#tlSvg"]
+
+[[shots.pages]]
+name = "sheet-add-bill"
+path = "/?sheet=bill"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-add-deposit"
+path = "/?sheet=deposit"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-add-transfer"
+path = "/?sheet=transfer"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-add-on-past-day"
+path = "/?sheet=bill&day=2026-06-05"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-edit-entry"
+path = "/?sheet=entry&id=pay"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-edit-long-text"
+path = "/?sheet=entry&id=repair"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-delete-entry-confirm"
+path = "/?sheet=entry&id=repair&confirm=1"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-spent"
+path = "/?sheet=spent&day=2026-06-09"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-got"
+path = "/?sheet=got"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-edit-transaction"
+path = "/?sheet=tx&id=RENT%20JUNE"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-delete-transaction-confirm"
+path = "/?sheet=tx&id=RENT%20JUNE&confirm=1"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-import"
+path = "/?sheet=import"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-scenario-new"
+path = "/?sheet=scn-new"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-scenario-rename"
+path = "/?scenario=rent-up-no-streaming&sheet=scn-rename"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-scenario-start-date"
+path = "/?scenario=rent-up-no-streaming&sheet=scn-from"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-scenario-save-as"
+path = "/?scenario=move-to-a-cheaper-place-and-keep-the-car-for-another-year-while-the-kids-finish-school&sheet=scn-saveas"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-draft-may"
+path = "/?month=2026-05&sheet=draft"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "sheet-draft-june"
+path = "/?sheet=draft"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "empty"
+path = "/?demo=empty"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "empty-add-sheet"
+path = "/?demo=empty&sheet=bill"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "error-data-down"
+path = "/?demo=down"
+demo_only = true
+actions = ["wait:700"]
+
 [[shots.pages]]
 name = "views"
 path = "/views"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "views-dark"
+path = "/views?theme=dark"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "views-6-months"
+path = "/views?months=6"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "views-24-months"
+path = "/views?months=24"
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "views-group-business-a"
+path = "/views?group=Business%20A"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "views-scenario"
+path = "/views?scenario=rent-up-no-streaming"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "views-tooltip"
+path = "/views"
+demo_only = true
+actions = ["wait:700", "click:#cfChart rect.hit >> nth=5"]
+
+[[shots.pages]]
+name = "views-draft-sheet"
+path = "/views?sheet=draft&month=2026-05"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "views-empty"
+path = "/views?demo=empty"
+demo_only = true
+actions = ["wait:700"]
+
+[[shots.pages]]
+name = "views-error-data-down"
+path = "/views?demo=down"
+demo_only = true
+actions = ["wait:700"]
+

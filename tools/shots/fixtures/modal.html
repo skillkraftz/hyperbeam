@@ -1,0 +1,7 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>modal</title>
+<style>.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+.a,.b{position:absolute;top:20px;left:20px;font-size:16px} dialog{width:200px;padding:12px}</style></head>
+<body><p class="a">Behind the dialog one</p><p class="b">Behind the dialog two</p>
+<span class="sr-only">hidden label one</span><span class="sr-only" style="left:0;top:0">hidden label two</span>
+<dialog id="d"><p>Inside the dialog</p></dialog>
+<script>document.getElementById('d').showModal()</script></body></html>
