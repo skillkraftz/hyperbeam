@@ -145,7 +145,7 @@ def cmd_work(a):
     (wd / "session_id").unlink(missing_ok=True)
     (wd / "claude").write_text("working\n")             # a stale state of an earlier worker must not look like "finished"
     task = next((l.lstrip("# ").strip() for l in pf.read_text().splitlines() if l.strip()), "worker task")
-    (wd / "started.json").write_text(json.dumps({"time": time.time(), "head": git_out(path, "rev-parse", "HEAD"), "refs": git_refs(path), "task": task, "prompt": str(pf), "path": str(path)}))
+    (wd / "started.json").write_text(json.dumps({"time": time.time(), "worktrees": work_worktrees(path), "head": git_out(path, "rev-parse", "HEAD"), "refs": git_refs(path), "task": task, "prompt": str(pf), "path": str(path)}))
     prompt = write_prompt(sess, worker_prompt_text(pf, findings), plan=False)
     envargs = project_envargs(name, man, path, {"HB_WORKER": "1", "HB_STATE": str(wd), "HB_REPORTS": str(reports_dir(name))})
     pane = new_pane(["new-session", "-d", "-s", wsess, "-n", "claude", "-x", "200", "-y", "50", "-c", str(path), *envargs])
@@ -230,8 +230,8 @@ def cmd_send(a):
 
 
 def cmd_close(a):
-    """hyperbeam close NAME: end the worker session claude-NAME. Never the user's session NAME. Clean worktrees under ~/.cache/hyperbeam-work whose branch is merged or
-    pushed are removed; dirty or unpushed ones are listed, not touched."""
+    """hyperbeam close NAME: end the worker session claude-NAME. Never the user's session NAME. The worktrees the worker added under ~/.cache/hyperbeam-work are removed
+    (with --force: screenshots, .venv) when their branch is merged or gone from the remote, or HEAD is detached, and no commit exists only there; the others are listed."""
     left = []
     wsess = worker_sess(a.name)
     if not session_exists(wsess):
@@ -241,19 +241,64 @@ def cmd_close(a):
     tmux("kill-session", "-t", f"={wsess}", check=False)
     rec = worker_state(a.name)[2]                           # read before the worker's folder goes: its refs at the start say which branches are the worker's
     shutil.rmtree(project_dir(a.name) / "worker", ignore_errors=True)
-    try:                                                    # the worker's merged, clean worktrees go with it; quietly, never a reason to fail
+    try:                                                    # the worktrees the worker added go with it; quietly, never a reason to fail
         path = known_path(a.name)
-        if (Path(path) / ".git").exists() and rec.get("refs") is not None:
-            mine = {r[len("refs/heads/"):] for r, sha in git_refs(path).items() if r.startswith("refs/heads/") and rec["refs"].get(r) != sha}
-            plan = tidy_plan(path, worktrees_only=True, only=mine)
-            tidy_apply(path, plan, lambda s: None)
-            left = plan["skipped"]
+        if (Path(path) / ".git").exists() and rec.get("worktrees") is not None:
+            left = clean_worker_worktrees(path, set(rec["worktrees"]))
     except Exception:
         left = []
     print(f"{a.name}: worker closed (reports stay in {reports_dir(a.name)}/)")
-    for what, why in left:                                  # dirty or unpushed: not touched, the manager decides
+    for what, why in left:                                  # unmerged or with unpushed commits: not touched, the manager decides
         print(f"  left in place: {what} ({why})")
     return 0
+
+
+def work_worktrees(path):
+    """Directories (str) of the repo's worktrees under ~/.cache/hyperbeam-work, as `git worktree list` has them now (the main checkout is never in it)."""
+    return [str(d) for d, _ in work_worktree_info(path)]
+
+
+def work_worktree_info(path):
+    """[(dir, branch or None)] of the linked worktrees under WORK_ROOT."""
+    root, out, block = WORK_ROOT.resolve(), [], None
+    for line in _g(path, "worktree", "list", "--porcelain")[1].splitlines() + [""]:
+        if line.startswith("worktree "):
+            block = {"dir": Path(line[9:])}
+        elif line.startswith("branch ") and block:
+            block["branch"] = line[7:].removeprefix("refs/heads/")
+        elif line == "" and block:
+            d = block["dir"]
+            if root in d.resolve().parents:
+                out.append((d, block.get("branch")))
+            block = None
+    return out
+
+
+def clean_worker_worktrees(path, before):
+    """Remove the worktrees under WORK_ROOT that are not in `before` (the list at `work` time) when it is safe: branch merged into origin's default branch or gone from
+    origin (or detached HEAD), and no commit reachable only from it. `git worktree remove --force`, because they hold screenshots or a .venv. Returns [(dir, why kept)]."""
+    _g(path, "fetch", "-q", "--prune", "origin")
+    rc, head, _ = _g(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    main = head if rc == 0 else "origin/main"
+    left = []
+    for d, b in work_worktree_info(path):
+        if str(d) in before:
+            continue
+        if b and _g(path, "merge-base", "--is-ancestor", b, main)[0] != 0 and _g(path, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{b}")[0] == 0:
+            left.append((str(d), f"branch {b} is not merged and still on the remote"))
+        elif _g(d, "rev-list", "--count", "HEAD", "--not", "--remotes")[1] != "0":
+            left.append((str(d), "has commits that are on no remote branch"))
+        else:
+            r = _g(path, "worktree", "remove", "--force", str(d))
+            if r[0] != 0:
+                left.append((str(d), r[2]))
+                continue
+            p = d.parent
+            while p != WORK_ROOT.resolve() and WORK_ROOT.resolve() in p.parents and p.is_dir() and not any(p.iterdir()):
+                p.rmdir()
+                p = p.parent
+    _g(path, "worktree", "prune")
+    return left
 
 
 def cmd_status(_):
@@ -264,6 +309,10 @@ def cmd_status(_):
         w = worker_state(n)[0] if worker_sess(n) in run_set else ""
         if sanitize(n) in run_set or w:
             print(f"{n}: session running" + (f"; worker {w}" if w else ""))
+    for r in scan():                                        # worktrees under ~/.cache/hyperbeam-work of a project with no worker running
+        if r.get("git") and worker_sess(r["name"]) not in run_set and (Path(r["path"]) / ".git").exists():
+            for d, b in work_worktree_info(r["path"]):
+                print(f"stale worktree: {d} ({r['name']}, {b or 'detached'}; no worker running)")
     return 0
 
 
