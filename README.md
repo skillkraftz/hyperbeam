@@ -13,12 +13,13 @@ can break something live.
 
 ## How hyperbeam solves it
 - **A manager to plan with.** The first row of the sidebar is a Claude on Opus. You talk with it about what to work on, across all projects. It is read-only on the projects.
-- **A fresh worker per task.** After you say yes, the manager sends the piece of work to the project's own Claude as a worker (`hyperbeam work`), waits (`hyperbeam wait`),
+- **A fresh worker per task.** After you say yes, the manager sends the piece of work to the project's own Claude as a worker (`hyperbeam work`), waits (`hyperbeam wait`: until the worker's report is written; it counts a worker as working while it runs a background task, and stops with the pane's tail if the worker asks a question, sits at a permission prompt or died),
   reads the short report and closes the worker (`hyperbeam close`, which also removes its clean worktrees whose branch is merged or pushed and lists the others; `hyperbeam tidy` lists and deletes merged branches, `--yes` to delete). The context never grows: each task starts clean. hyperbeam never starts Claude work by itself.
 - **A short report** per task: the task, Claude's final message, branch, commits, PR, and a link to the full transcript for when you need the long form. `hyperbeam reports` lists them with what each cost (tokens, calls, active minutes, lab seconds); `hyperbeam copy-last` copies Claude's last message.
 - **A session per project:** one tmux session with Claude Code, a shell, the services (started in order, on a fixed port) and logs. The sidebar shows status dots (running,
   Claude working or waiting, PR open) and `»` on a project with a worker. The phone attaches to the same sessions over SSH (Tailscale).
-- **The lab.** All agent testing runs as a separate user (`hyperbeam lab run ...`), so tests and test servers can't touch your live sessions.
+- **The lab.** All agent testing runs as a separate user (`hyperbeam lab run --why TEXT -- COMMAND`; the reason is logged, options go before the command), so tests and test servers can't touch your live sessions. Each checkout and each git worktree has its own copy there.
+- **Search over everything said and done:** `hyperbeam tool recall search QUERY` looks through Claude Code transcripts, claude.ai exports, dictation notes and the manager's notes (see below).
 - **The same verbs everywhere:** `install`, `update`, `test`, `version`, `help`, `restart`, for every project, plus **Merge** (merges a project's open PRs oldest first, then updates it).
 - **One set of rules** (RULES.md) every project follows, and memory in the repo (CLAUDE.md, `docs/decisions/`).
 
@@ -50,6 +51,8 @@ hyperbeam itself in `~/projects/hyperbeam`, on branches, like any project.
 | `hyperbeam NAME update` (also `install`, `test`, `version`, `help`, `restart`) | the same verbs for every project |
 | `kk` (`hyperbeam info`) | a project's URLs: services, ports, Tailscale, open PRs |
 | `hyperbeam lab run --why TEXT -- COMMAND` | run anything test-like in the lab |
+| `hyperbeam tool recall search QUERY` | search old conversations, notes and dictation |
+| `hyperbeam night add TEXT` | put an item on the manager's night list |
 | `hyperbeam new NAME --cli` or `--web` | a new project that already has the verbs |
 | `hyperbeam usage`, `hyperbeam list`, `hyperbeam phone` | limits, the project list, the phone link |
 
@@ -63,6 +66,9 @@ Roadmap: [IDEAS.md](IDEAS.md) · the map: [docs/SYSTEM.md](docs/SYSTEM.md) · de
 the rules: [RULES.md](RULES.md) · how this repo works: [CLAUDE.md](CLAUDE.md) · the sidebar's design: [docs/UI.md](docs/UI.md).
 
 Regenerate the pictures (in the lab): `bash tools/demo/regen`.
+
+## Searching old conversations (`hyperbeam tool recall`)
+`hyperbeam tool recall search QUERY [--source code|web|steno|notes] [--project NAME] [--since DATE] [--limit N]` searches a local index (SQLite) of Claude Code transcripts, claude.ai exports, stenographr notes and the manager's notes; `show ID [--context N]` prints the surroundings of a hit, `index` and `stats` do what they say (a search updates the index first). Secrets are masked before they are stored. To add claude.ai conversations, put the export in `~/manager/inbox/`: the zip as it came (every `conversations.json` in it counts) or any `*.json` that is a list of conversations; other `.json` files are skipped with a note, and so are notes, dictation and export files over 20 MB.
 
 ## Phone memos and ticket comments (`hyperbeam listen`)
 The phone queue (`~/manager/queue.jsonl`: memos, card replies, voice notes, dashbeam ticket comments; `memos.md` until that file exists) and comments on planbeam tickets (projects in `listen_projects` in config.toml, default Life and Plans) are pasted into the main manager pane by a user service (`hyperbeam-listen.service`, set up by `hyperbeam update`), only while that Claude is idle with an empty input box, so items wait while you type or it works. The manager answers with cards (`dashbeam card add`) or a `manager:` ticket comment. `hyperbeam listen --dry-run` shows what would be sent; `--once` checks once. `listen_target = "second"` in config.toml pastes into a second manager pane instead; `listen_pane` (a pane id) or `tmux set -p @hb_listen 1` pick any pane. `hyperbeam work NAME FILE --model opus` picks the worker's model.

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -42,6 +43,7 @@ type stats struct{ changed, same, removed, units int }
 
 const maxText = 20000
 const maxTool = 2000
+const maxFile = 20 << 20 // notes, steno and web files are read whole: bigger ones are skipped
 
 func discover() []fileInfo {
 	var out []fileInfo
@@ -84,7 +86,7 @@ func discover() []fileInfo {
 			return nil
 		}
 		if strings.HasPrefix(p, inbox+string(filepath.Separator)) {
-			if strings.HasSuffix(p, ".zip") || d.Name() == "conversations.json" {
+			if strings.HasSuffix(p, ".zip") || strings.HasSuffix(p, ".json") {
 				add(p, "web", "", d)
 			}
 		} else if strings.HasSuffix(p, ".md") {
@@ -141,7 +143,7 @@ func reindex(db *sql.DB, full bool) (stats, error) {
 	found := discover()
 	seen := map[string]bool{}
 	var todo []fileInfo
-	isWeb := func(p string) bool { return strings.HasSuffix(p, ".zip") || filepath.Base(p) == "conversations.json" }
+	isWeb := func(p string) bool { return strings.HasSuffix(p, ".zip") || strings.HasSuffix(p, ".json") }
 	webGone := false // a removed export may have been the copy that won the dedupe below: the others are read again
 	for _, f := range found {
 		seen[f.path] = true
@@ -239,6 +241,10 @@ func dropFile(tx *sql.Tx, p string) {
 func parseFile(f fileInfo, start int64) parsed {
 	p := parsed{fi: f, appnd: start > 0}
 	var err error
+	if f.kind != "code" && f.size > maxFile && !strings.HasSuffix(f.path, ".zip") { // a zip is judged by what is inside it
+		fmt.Fprintf(os.Stderr, "recall: skipping %s (%d MB, over %d MB)\n", f.path, f.size>>20, maxFile>>20)
+		return p
+	}
 	switch f.kind {
 	case "code":
 		p.units, p.off, err = parseClaude(f, start)
@@ -509,36 +515,61 @@ type wconv struct {
 }
 
 func parseWeb(f fileInfo) ([]unit, error) {
-	var data []byte
-	var err error
+	var datas [][]byte
 	if strings.HasSuffix(f.path, ".zip") {
 		zr, e := zip.OpenReader(f.path)
 		if e != nil {
 			return nil, e
 		}
 		defer zr.Close()
-		for _, zf := range zr.File {
-			if filepath.Base(zf.Name) == "conversations.json" {
-				rc, e := zf.Open()
-				if e != nil {
-					return nil, e
-				}
-				data, err = io.ReadAll(rc)
-				rc.Close()
+		for _, zf := range zr.File { // every conversations.json in the zip
+			if filepath.Base(zf.Name) != "conversations.json" {
+				continue
 			}
-		}
-		if data == nil {
-			return nil, nil
+			if zf.UncompressedSize64 > maxFile {
+				fmt.Fprintf(os.Stderr, "recall: skipping %s in %s (%d MB, over %d MB)\n", zf.Name, f.path, zf.UncompressedSize64>>20, maxFile>>20)
+				continue
+			}
+			rc, e := zf.Open()
+			if e != nil {
+				return nil, e
+			}
+			data, err := io.ReadAll(rc)
+			rc.Close()
+			if err != nil {
+				return nil, err
+			}
+			datas = append(datas, data)
 		}
 	} else {
-		data, err = os.ReadFile(f.path)
-	}
-	if err != nil {
-		return nil, err
+		data, err := os.ReadFile(f.path)
+		if err != nil {
+			return nil, err
+		}
+		datas = append(datas, data)
 	}
 	var convs []wconv
-	if err := json.Unmarshal(data, &convs); err != nil {
-		return nil, err
+	for _, data := range datas {
+		var raw []map[string]json.RawMessage
+		if json.Unmarshal(data, &raw) != nil {
+			fmt.Fprintf(os.Stderr, "recall: %s is not a list of conversations, skipped\n", f.path)
+			continue
+		}
+		ok := true
+		for _, r := range raw {
+			if _, has := r["chat_messages"]; !has {
+				ok = false
+			}
+		}
+		if !ok {
+			fmt.Fprintf(os.Stderr, "recall: %s is not a claude.ai export (no chat_messages), skipped\n", f.path)
+			continue
+		}
+		var cs []wconv
+		if err := json.Unmarshal(data, &cs); err != nil {
+			return nil, err
+		}
+		convs = append(convs, cs...)
 	}
 	sort.SliceStable(convs, func(i, j int) bool { return convs[i].CreatedAt < convs[j].CreatedAt })
 	var out []unit
