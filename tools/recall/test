@@ -138,6 +138,26 @@ touch -d '2026-12-02' "$tmp/mgr/inbox/a-new/conversations.json"; touch -d '2026-
 "$t" index >/dev/null
 has "$(S okapi --source web)" "versionnew"; hasnt "$(S okapi --source web)" "versionold"
 "$t" index --full >/dev/null; has "$(S okapi --source web)" "versionnew"; hasnt "$(S okapi --source web)" "versionold"
+# a zip with several conversations.json: all indexed
+python3 - "$tmp/mgr/inbox/multi.zip" <<'PY'
+import zipfile, sys, json
+def conv(u, t): return [{"uuid": u, "name": "Multi " + u, "created_at": "2026-10-05T12:00:00Z", "chat_messages": [{"uuid": "m" + u, "sender": "human", "text": t, "created_at": "2026-10-05T12:00:00Z"}]}]
+z = zipfile.ZipFile(sys.argv[1], "w")
+z.writestr("a/conversations.json", json.dumps(conv("z1", "firstzipfile axolotl")))
+z.writestr("b/conversations.json", json.dumps(conv("z2", "secondzipfile axolotl")))
+z.close()
+PY
+"$t" index >/dev/null 2>&1
+has "$(S firstzipfile --source web)" "Multi z1"; has "$(S secondzipfile --source web)" "Multi z2"
+# any *.json with a list of conversations is accepted; others are skipped with a note
+mk "$tmp/mgr/inbox/my-export.json" "renamedexport tapir" 2>/dev/null; sed -i 's/"c9"/"c10"/' "$tmp/mgr/inbox/my-export.json"
+echo '{"not":"a list"}' > "$tmp/mgr/inbox/settings.json"; echo '[{"a":1}]' > "$tmp/mgr/inbox/other.json"
+out=$("$t" index 2>&1); has "$out" "settings.json is not a list of conversations"; has "$out" "other.json is not a claude.ai export"
+has "$(S renamedexport --source web)" "Versioned"
+# files over 20 MB are skipped with a note
+head -c 21000000 /dev/zero | tr '\0' 'a' > "$tmp/mgr/huge.md"; echo "# H
+bigfilewords" >> "$tmp/mgr/huge.md"
+out=$("$t" index 2>&1); has "$out" "skipping $tmp/mgr/huge.md"; has "$(S bigfilewords)" "no matches"
 # bad arguments are refused, not guessed
 for bad in "--limit 0" "--limit -3" "--limit abc" "--limit" "--project" "--source" "--project --limit 2"; do out=$("$t" search zebra $bad 2>&1) && rc=0 || rc=$?; [ "$rc" != 0 ] || fail "accepted: $bad"; done
 out=$("$t" index --ful 2>&1) && fail "index --ful accepted" || has "$out" "unknown argument"

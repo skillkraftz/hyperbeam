@@ -26,6 +26,13 @@ def lab_project_name(src):
     return common.parent.name if common and common.name == ".git" else src.name
 
 
+def lab_copy_name(src):
+    """The name of a directory's lab copy: the project's name for its main checkout, `project--folder` for a worktree (two worktrees must not share one copy:
+    an rsync --delete from one would rewrite the tree under a run from the other)."""
+    name = lab_project_name(src)
+    return name if src.name == name else f"{name}--{src.name}"
+
+
 def lab_log_run(project, cwd, cmd, why, seconds, rc, tail):
     """One JSON line per `lab run`, written by this script (hblab can't write there): the base for a later digest of repeated lab work."""
     rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), project=project, cwd=str(cwd), command=cmd[0] if len(cmd) == 1 else shlex.join(cmd),
@@ -573,7 +580,7 @@ def cmd_lab(a):
     if src in (Path("/"), Path.home()):
         print(f"refusing to copy {src} into the lab: give the project or worktree directory")
         return 2
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", a.name or lab_project_name(src))
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", a.name or lab_copy_name(src))
     dest = f"{LAB_HOME}/projects/{name}"
     subprocess.run(lab_sudo("sh", "-c", 'mkdir -p -m700 "$1/rt" "$1/tmux" "$1/cache" && if [ -n "$3" ]; then rm -rf -- "$2"; fi; mkdir -p -m750 "$2"',
                             "_", str(LAB_HOME), dest, "fresh" if a.fresh else ""), check=True, stdin=subprocess.DEVNULL)
