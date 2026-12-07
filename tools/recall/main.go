@@ -88,7 +88,13 @@ Searches Claude Code transcripts, claude.ai exports (manager inbox), stenographr
 	defer db.Close()
 	switch args[0] {
 	case "index":
-		full := len(args) > 1 && args[1] == "--full"
+		full := false
+		for _, x := range args[1:] {
+			if x != "--full" {
+				die(fmt.Errorf("index: unknown argument %q (only --full)", x))
+			}
+			full = true
+		}
 		t := time.Now()
 		st, err := reindex(db, full)
 		if err != nil {

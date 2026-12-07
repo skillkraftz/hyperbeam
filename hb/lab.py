@@ -171,6 +171,7 @@ def fmt_age(sec):
 
 
 # ---------- lab digest: what the day's lab runs show (plain script, no tokens) ----------
+lab_stop_note = lambda rc, timeout: f"(lab: stopped after {timeout} s; raise it with --timeout)" if rc in (124, 137) else ""   # timeout's 124, or its kill -k (137)
 KILLED = lambda rc: rc < 0 or rc in (137, 143)        # stopped by a signal (a reset, a timeout kill): not a test result
 TRIVIAL_MIN_SECONDS = 30                              # a repeated command is only worth a tool if it cost this much in total
 
@@ -638,6 +639,7 @@ def cmd_lab(a):
         got = cmd_lab_collect(name, path, getattr(a, "collect_to", None))
         if got:
             print(f"(lab: collected {got[1]} files from {path} to {home_rel(got[0])})", file=sys.stderr)
-    if rc == 124:
-        print(f"(lab: stopped after {a.timeout} s; raise it with --timeout)", file=sys.stderr)
+    note = lab_stop_note(rc, a.timeout)
+    if note:
+        print(note, file=sys.stderr)
     return rc
