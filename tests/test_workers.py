@@ -510,59 +510,79 @@ class Tidy(unittest.TestCase):
         self.assertIn("dirty", refs)                         # still checked out
         self.assertNotIn("done", refs)
 
-    def started(self, refs):
+    def started(self, before=()):
         (self.work / "pd" / "worker").mkdir(parents=True, exist_ok=True)
-        (self.work / "pd" / "worker" / "started.json").write_text(json.dumps({"time": 1, "refs": refs}))
+        (self.work / "pd" / "worker" / "started.json").write_text(json.dumps({"time": 1, "worktrees": [str(x) for x in before]}))
 
-    def test_close_leaves_another_workers_worktree_alone(self):
-        self.setup_known()
-        self.repo.git("branch", "mine", "main")
-        self.repo.git("branch", "theirs", "main")
-        mine, theirs = self.work / "mine", self.work / "theirs"
-        self.repo.git("worktree", "add", "-q", str(mine), "mine")
-        self.repo.git("worktree", "add", "-q", str(theirs), "theirs")
-        self.started({r: s for r, s in hb.git_refs(self.repo.r).items() if r != "refs/heads/mine"})   # "mine" was created after the worker started
+    def close(self):
         with mock.patch.object(hb, "session_exists", lambda s: True), mock.patch.object(hb, "project_dir", lambda n: self.work / "pd"), \
                 mock.patch.object(hb, "tmux", lambda *a, check=True: types.SimpleNamespace(stdout="HB_WORKER=1\n", returncode=0)), redirect_stdout(io.StringIO()) as out:
             hb.cmd_close(types.SimpleNamespace(name="r"))
-        self.assertFalse(mine.exists())
-        self.assertTrue(theirs.exists())
-        self.assertNotIn("theirs", out.getvalue())
+        return out.getvalue()
 
-    def test_close_removes_the_merged_worktree_quietly(self):
+    def test_close_force_removes_the_workers_merged_worktree_with_untracked_files(self):
         self.setup_known()
+        before = self.work / "old"
+        self.repo.git("worktree", "add", "-q", "--detach", str(before), "main")     # there before the worker started: not its own
+        self.started([before])
         self.repo.git("branch", "done", "main")
-        wt = self.work / "done"
+        wt, det = self.work / "done-before", self.work / "fix" / "pics"
         self.repo.git("worktree", "add", "-q", str(wt), "done")
-        self.started({})
-        with mock.patch.object(hb, "session_exists", lambda s: True), mock.patch.object(hb, "project_dir", lambda n: self.work / "pd"), \
-                mock.patch.object(hb, "tmux", lambda *a, check=True: types.SimpleNamespace(stdout="HB_WORKER=1\n", returncode=0)), redirect_stdout(io.StringIO()) as out:
-            hb.cmd_close(types.SimpleNamespace(name="r"))
+        self.repo.git("worktree", "add", "-q", "--detach", str(det), "main")
+        (wt / "shot.png").write_text("png\n")                # untracked: plain `worktree remove` refuses
+        (wt / ".venv").mkdir()
+        (wt / ".venv" / "x").write_text("x\n")
+        out = self.close()
         self.assertFalse(wt.exists())
-        self.assertNotIn("done", out.getvalue())
+        self.assertFalse(det.exists())
+        self.assertFalse((self.work / "fix").exists())       # its emptied parent goes too
+        self.assertTrue(before.exists())
+        self.assertNotIn("left in place", out)
         self.assertIn("pr1", self.refs())                    # close does not touch branches
+        self.assertIn("done", self.refs())
 
-    def test_close_removes_a_pushed_worktree_and_lists_dirty_and_unpushed_ones(self):
+    def test_close_removes_a_worktree_whose_remote_branch_is_gone(self):
         self.setup_known()
-        self.repo.git("branch", "local-only", "main")
-        self.repo.write("l.txt", "l\n")
-        pushed, dirty, local = self.work / "open", self.work / "dirty2", self.work / "local-only"
-        self.repo.git("worktree", "add", "-q", str(pushed), "open")             # not merged, but pushed (the PR is open)
-        self.repo.git("branch", "dirty2", "origin/open")
-        self.repo.git("push", "-q", "origin", "dirty2")
-        self.repo.git("worktree", "add", "-q", str(dirty), "dirty2")
-        (dirty / "x.txt").write_text("wip\n")
+        self.started()
+        self.repo.git("checkout", "-q", "-b", "squashed", "main")
+        self.repo.git("push", "-q", "origin", "squashed")
+        self.repo.git("checkout", "-q", "main")
+        wt = self.work / "squashed"
+        self.repo.git("worktree", "add", "-q", str(wt), "squashed")
+        self.repo.git("push", "-q", "origin", "--delete", "squashed")
+        self.close()
+        self.assertFalse(wt.exists())
+
+    def test_close_keeps_open_pr_and_unpushed_worktrees_and_says_why(self):
+        self.setup_known()
+        self.started()
+        pushed, local = self.work / "open", self.work / "unpushed"
+        self.repo.git("worktree", "add", "-q", str(pushed), "open")             # not merged, still on the remote (the PR is open)
         self.repo.git("checkout", "-q", "-b", "unpushed", "main")
+        self.repo.write("u.txt", "u\n")
         self.repo.commit("only here")
         self.repo.git("checkout", "-q", "main")
         self.repo.git("worktree", "add", "-q", str(local), "unpushed")
-        self.started({})
-        with mock.patch.object(hb, "session_exists", lambda s: True), mock.patch.object(hb, "project_dir", lambda n: self.work / "pd"), \
-                mock.patch.object(hb, "tmux", lambda *a, check=True: types.SimpleNamespace(stdout="HB_WORKER=1\n", returncode=0)), redirect_stdout(io.StringIO()) as out:
-            hb.cmd_close(types.SimpleNamespace(name="r"))
-        self.assertFalse(pushed.exists())
-        self.assertTrue(dirty.exists())
+        out = self.close()
+        self.assertTrue(pushed.exists())
         self.assertTrue(local.exists())
-        self.assertIn("left in place", out.getvalue())
-        self.assertIn("uncommitted changes", out.getvalue())
-        self.assertIn("not merged or pushed", out.getvalue())
+        self.assertIn("not merged and still on the remote", out)
+        self.assertIn("commits that are on no remote branch", out)
+
+    def test_close_never_touches_a_worktree_outside_the_work_root(self):
+        self.setup_known()
+        self.started()
+        outside = Path(tempfile.mkdtemp()) / "elsewhere"
+        self.repo.git("worktree", "add", "-q", "--detach", str(outside), "main")
+        self.close()
+        self.assertTrue(outside.exists())
+        self.assertTrue(self.repo.r.exists())
+
+    def test_status_lists_stale_worktrees_only_without_a_worker(self):
+        wt = self.work / "stale"
+        self.repo.git("worktree", "add", "-q", "--detach", str(wt), "main")
+        row = dict(name="r", path=str(self.repo.r), git=True, remote="x")
+        for running, expect in ((set(), True), ({"claude-r"}, False)):
+            with mock.patch.object(hb, "scan", lambda: [row]), mock.patch.object(hb, "running_sessions", lambda: running), redirect_stdout(io.StringIO()) as out:
+                hb.cmd_status(None)
+            self.assertEqual("stale worktree" in out.getvalue(), expect, out.getvalue())

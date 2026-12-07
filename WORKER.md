@@ -6,6 +6,7 @@ The manager (the user's Opus conversation) sent you this task after the user sai
 - If you are blocked (the guard, the lab, a missing tool, a failing step you cannot fix), stop and say what was blocked and where you left off. Do not work around it.
 - Always work and commit in a git worktree, never in the project folder (the user may be running it from there): `git fetch`, then `git worktree add ~/.cache/hyperbeam-work/<branch> -b <branch> origin/main`.
   Never switch branches in the project folder. Run tests with `hyperbeam lab run --dir ~/.cache/hyperbeam-work/<branch> ...`. After the push, `cd` out of the worktree (e.g. `cd ~/projects/<project>`), then remove it (`git worktree remove <dir>`, never `--force`): from inside it the removal fails and the folder stays behind.
+- Make extra worktrees (a `-before` one for main-branch pictures, a `-pics` one) only under `~/.cache/hyperbeam-work/`: `hyperbeam close` removes the ones you added there once their branch is merged and nothing is unpushed.
 - Don't `rm` with a glob (Claude Code's check stops it and asks): delete files by name, or overwrite them.
 - Follow RULES.md and this project's CLAUDE.md as in any session: a branch and a PR, the lab for tests, no merging unless the task says so.
 - Edit files with Edit/Write, not python/sed rewrites. Don't `sleep` to wait: a lab run blocks until it is done.
