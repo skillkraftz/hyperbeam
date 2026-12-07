@@ -219,8 +219,8 @@ func reindex(db *sql.DB, full bool) (stats, error) {
 		tx.Exec(`INSERT OR REPLACE INTO files(path,size,mtime,off,tail) VALUES(?,?,?,?,?)`, r.fi.path, r.fi.size, r.fi.mtime, r.off, r.tail)
 		st.changed++
 	}
-	// The same claude.ai export can sit in the inbox twice (the zip and its unpacked conversations.json): one copy per conversation id stays, the first path.
-	dupe := `source='web' AND file != (SELECT min(file) FROM units u2 WHERE u2.source='web' AND u2.session=units.session)`
+	// The same claude.ai export can sit in the inbox twice (the zip and its unpacked conversations.json): one copy per conversation id stays, the newest file (mtime, then path).
+	dupe := `source='web' AND file != (SELECT u2.file FROM units u2 JOIN files f2 ON f2.path=u2.file WHERE u2.source='web' AND u2.session=units.session ORDER BY f2.mtime DESC, u2.file DESC LIMIT 1)`
 	tx.Exec(`DELETE FROM fts WHERE rowid IN (SELECT id FROM units WHERE ` + dupe + `)`)
 	if res, err := tx.Exec(`DELETE FROM units WHERE ` + dupe); err == nil {
 		if n, _ := res.RowsAffected(); n > 0 {

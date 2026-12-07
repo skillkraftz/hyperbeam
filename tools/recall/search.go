@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -74,10 +75,11 @@ func cmdSearch(db *sql.DB, args []string) {
 	source, project, since, role, limit := "", "", "", "", 10
 	for i := 0; i < len(args); i++ {
 		next := func() string {
-			if i+1 < len(args) {
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
 				i++
 				return args[i]
 			}
+			die(fmt.Errorf("%s needs a value", args[i]))
 			return ""
 		}
 		switch args[i] {
@@ -90,7 +92,11 @@ func cmdSearch(db *sql.DB, args []string) {
 		case "--role":
 			role = next()
 		case "--limit":
-			limit = atoi(next(), 10)
+			n, err := strconv.Atoi(next())
+			if err != nil || n < 1 {
+				die(fmt.Errorf("--limit wants a number of 1 or more"))
+			}
+			limit = n
 		default:
 			words = append(words, args[i])
 		}
@@ -118,8 +124,8 @@ FROM fts JOIN units u ON u.id = fts.rowid WHERE fts MATCH ?`
 		a = append(a, source)
 	}
 	if project != "" {
-		sqlq += " AND lower(u.project) LIKE ?"
-		a = append(a, "%"+strings.ToLower(project)+"%")
+		sqlq += ` AND lower(u.project) LIKE ? ESCAPE '\'`
+		a = append(a, "%"+strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(strings.ToLower(project))+"%")
 	}
 	if since != "" {
 		t, err := time.ParseInLocation("2006-01-02", since, time.Local)

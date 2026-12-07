@@ -30,10 +30,6 @@ name = "inbox-quest-week"
 path = "/?tab=inbox&quest=week"
 
 [[shots.pages]]
-name = "inbox-quest-proposals"
-path = "/?tab=inbox&quest=proposals"
-
-[[shots.pages]]
 name = "inbox-show-more-messages"
 path = "/?tab=inbox&quest=today"
 actions = ["click:#chat-more"]

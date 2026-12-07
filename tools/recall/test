@@ -130,4 +130,17 @@ has "$(S 'audit-recall-lab-night-2026-12-06-x1' --source notes)" "names.md"; has
 for i in 1 2 3; do echo '{"type":"assistant","timestamp":"2026-11-10T09:09:00.000Z","message":{"role":"assistant","content":[{"type":"text","text":"concurrent hippo '$i'"}]}}' >> "$J"; done
 "$t" index >/dev/null 2>&1 & "$t" index >/dev/null 2>&1 & "$t" search hippo >/dev/null 2>&1 & wait
 [ "$(S hippo --source code --limit 50 | grep -c '^#')" = 3 ] || fail "concurrent index duplicated units: $(S hippo --source code --limit 50)"
+# the same conversation in two exports: the NEWEST file wins (not the first path), also when the older one has the later name
+mk() { echo '[{"uuid":"c9","name":"Versioned","created_at":"2026-10-03T12:00:00Z","chat_messages":[{"uuid":"m9","sender":"human","text":"'"$2"'","created_at":"2026-10-03T12:00:00Z"}]}]' > "$1"; }
+mkdir -p "$tmp/mgr/inbox/a-new" "$tmp/mgr/inbox/z-old"
+mk "$tmp/mgr/inbox/a-new/conversations.json" "versionnew okapi"; mk "$tmp/mgr/inbox/z-old/conversations.json" "versionold okapi"
+touch -d '2026-12-02' "$tmp/mgr/inbox/a-new/conversations.json"; touch -d '2026-12-01' "$tmp/mgr/inbox/z-old/conversations.json"
+"$t" index >/dev/null
+has "$(S okapi --source web)" "versionnew"; hasnt "$(S okapi --source web)" "versionold"
+"$t" index --full >/dev/null; has "$(S okapi --source web)" "versionnew"; hasnt "$(S okapi --source web)" "versionold"
+# bad arguments are refused, not guessed
+for bad in "--limit 0" "--limit -3" "--limit abc" "--limit" "--project" "--source" "--project --limit 2"; do out=$("$t" search zebra $bad 2>&1) && rc=0 || rc=$?; [ "$rc" != 0 ] || fail "accepted: $bad"; done
+out=$("$t" index --ful 2>&1) && fail "index --ful accepted" || has "$out" "unknown argument"
+# % and _ in --project are literal
+has "$(S quokka --project 'hyperbeam_work')" "no matches"; has "$(S quokka --project '%')" "no matches"; has "$(S quokka --project 'hyperbeam-work')" "quokka"
 echo "PASS recall"

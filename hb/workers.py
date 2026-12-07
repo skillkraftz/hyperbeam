@@ -68,6 +68,17 @@ def launch_claude(pane, line):
 BACKGROUND_RE = re.compile(r"· \d+ (?:shells?|monitors?|background (?:commands?|tasks?|shells?))\b(?! commands?)(?:,[^·]*)?\s*(?:·|$)", re.I)
 
 
+BACKGROUND_IDLE = 600     # seconds: a background shell with no new pane output this long no longer keeps a worker "working" (a stray server must not hold `wait` for hours)
+
+
+def pane_idle(wsess):
+    """Seconds since the worker's window last printed anything (tmux's window_activity); 0 when unknown."""
+    try:
+        return max(0, time.time() - int(tmux("display-message", "-p", "-t", f"={wsess}:", "#{window_activity}", check=False).stdout.strip()))
+    except ValueError:
+        return 0
+
+
 def background_running(wsess):
     """True when the footer of the worker's pane says Claude has a background shell or monitor running."""
     return bool(BACKGROUND_RE.search(pane_tail(f"={wsess}:", 1)))
@@ -86,7 +97,7 @@ def worker_state(name):
     if txt.startswith("waiting finished responding"):
         if rec.get("sent") and rec.get("prompted", 0) < rec["sent"]:
             return "working", "sent feedback not yet taken by Claude (an older Stop is not its answer)", rec
-        if background_running(worker_sess(name)):
+        if background_running(worker_sess(name)) and pane_idle(worker_sess(name)) < BACKGROUND_IDLE:
             return "working", "a background task or monitor is still running", rec        # Claude's Stop fires although it still works through it
         return "finished", "", rec
     if txt.startswith("waiting"):
