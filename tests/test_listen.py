@@ -62,6 +62,13 @@ class Listen(unittest.TestCase):
         self.assertEqual([x["project"] for x in c], ["Life", "Plans"])
         self.assertEqual(c[0]["text"], "go, do it")
 
+    def test_manager_author_skipped(self):
+        cm = {9: [{"id": 20, "comment": "<p>plain reply</p>", "author": {"username": "claude"}},
+                  {"id": 21, "comment": "<p>from andy</p>", "author": {"username": "andy"}},
+                  {"id": 22, "comment": "<p>manager: prefixed</p>", "author": {"username": "andy"}}]}
+        get = lambda cfg, path, params=None: fake_get(cfg, path, params) if "comments" not in path else cm.get(int(path.split("/")[2]), [])
+        self.assertEqual([x["id"] for x in hb.planbeam_comments(get)], [21])
+
     def test_message_and_dry_run(self):
         out = []
         hb.listen_once(dry_run=True, memos_file=self.memos, comments_fn=self.comments, say=out.append)
