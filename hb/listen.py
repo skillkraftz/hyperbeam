@@ -4,7 +4,8 @@ LISTEN_POLL = 30
 LISTEN_ITEM_MAX = 1500
 LISTEN_WEB = "https://xps-1.tail9babd7.ts.net:10000"
 LISTEN_UNIT = "hyperbeam-listen.service"
-LISTEN_SKIP = ("manager:", "andy (dashbeam):", "andy (voice):")     # the manager's own comments, and the ones dashbeam already put in the queue
+LISTEN_MANAGER_USER = "claude"     # the planbeam account the manager's token posts as: its comments (comment author field) are never items
+LISTEN_SKIP =("manager:", "andy (dashbeam):", "andy (voice):")     # the manager's own comments, and the ones dashbeam already put in the queue
 
 
 def listen_state_file():
@@ -105,6 +106,8 @@ def planbeam_comments(get=vikunja_get):
         for t in get(cfg, f"/projects/{pr['id']}/tasks", {"per_page": 200}):
             for c in get(cfg, f"/tasks/{t['id']}/comments") or []:
                 text = strip_html(c.get("comment", ""))
+                if str((c.get("author") or {}).get("username", "")).lower() == LISTEN_MANAGER_USER:
+                    continue
                 if not text.lower().startswith(LISTEN_SKIP):
                     out.append({"id": c["id"], "task": t["id"], "title": t.get("title", ""), "project": pr["title"], "text": text})
     return out
