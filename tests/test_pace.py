@@ -1,5 +1,10 @@
 """hyperbeam pace: spare 5-hour usage, weekly budget, projection, stale data, one message per window / day. Fake clock, fake files, fake paste and say. Runs in the lab."""
+import json
+import os
+import subprocess
+import tempfile
 import time
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -52,7 +57,7 @@ class Pace(unittest.TestCase):
 
     def test_busy_pane_retries(self):
         _, st = self.run_pace(rl(five=(55, 70), week=(40, 100)), ready=False)
-        self.assertEqual(st, {})
+        self.assertNotIn("spare", st)
         self.run_pace(rl(five=(55, 70), week=(40, 100)), st)
         self.assertEqual(len(self.pasted), 1)
 
@@ -101,6 +106,80 @@ class Pace(unittest.TestCase):
         u = hb.pace_units()
         self.assertIn("OnCalendar=*:00,30:00", u["hyperbeam-pace.timer"])
         self.assertIn(" pace\n", u["hyperbeam-pace.service"])
+
+    def test_trusts_higher_seen_value(self):
+        st = {}
+        self.run_pace(rl(five=(64, 49), week=(40, 100)), st=st)
+        r, st = self.run_pace(rl(five=(23, 49), week=(40, 100)), st=st)     # a stale writer's lower value, same window
+        self.assertEqual(st["seen"]["five_hour"][1], 64)
+        self.assertIn("64% used", r[0][2])                                 # acts on 64, not the stale 23
+        r, st = self.run_pace(rl(five=(23, 49 + 300), week=(40, 100)), st=st)   # a new window: the low value stands
+        self.assertEqual(st["seen"]["five_hour"][1], 23)
+
+
+class RateFile(unittest.TestCase):
+    """hooks/rate-limits.sh: the writer of rate-limits.json never goes backwards. Temp files only."""
+    SCRIPT = hb.HERE / "hooks" / "rate-limits.sh"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.f = Path(self.tmp) / "hyperbeam" / "rate-limits.json"
+
+    def write(self, five=None, week=None):
+        rl = {}
+        if five:
+            rl["five_hour"] = {"used_percentage": five[0], "resets_at": five[1]}
+        if week:
+            rl["seven_day"] = {"used_percentage": week[0], "resets_at": week[1]}
+        env = dict(os.environ, XDG_DATA_HOME=self.tmp)
+        subprocess.run(["bash", str(self.SCRIPT)], input=json.dumps({"rate_limits": rl}), text=True, env=env, check=True)
+
+    def read(self):
+        return json.loads(self.f.read_text())
+
+    def test_lower_value_in_same_window_is_ignored(self):
+        self.write(five=(64, 10000), week=(30, 500000))
+        self.write(five=(23, 10000), week=(20, 500000))
+        d = self.read()
+        self.assertEqual((d["five_hour"]["used_percentage"], d["seven_day"]["used_percentage"]), (64, 30))
+        self.write(five=(70, 10000))
+        self.assertEqual(self.read()["five_hour"]["used_percentage"], 70)
+        self.assertEqual(self.read()["seven_day"]["used_percentage"], 30)
+
+    def test_new_window_replaces(self):
+        self.write(five=(64, 10000))
+        self.write(five=(3, 28000))
+        self.assertEqual(self.read()["five_hour"], {"used_percentage": 3, "resets_at": 28000})
+
+    def test_older_window_ignored(self):
+        self.write(five=(3, 28000))
+        self.write(five=(90, 10000))
+        self.assertEqual(self.read()["five_hour"], {"used_percentage": 3, "resets_at": 28000})
+
+    def test_concurrent_writers(self):
+        self.write(five=(1, 10000))
+        env = dict(os.environ, XDG_DATA_HOME=self.tmp)
+        procs = []
+        for i in range(40):
+            p = subprocess.Popen(["bash", str(self.SCRIPT)], stdin=subprocess.PIPE, text=True, env=env)
+            p.stdin.write(json.dumps({"rate_limits": {"five_hour": {"used_percentage": (i * 7) % 41, "resets_at": 10000}}}))
+            p.stdin.close()
+            procs.append(p)
+        for p in procs:
+            p.wait()
+        self.assertEqual(self.read()["five_hour"]["used_percentage"], 40)   # the max of (i*7)%41 over i<40, file valid JSON
+
+    def test_statusline_snippet_upgrade(self):
+        script = Path(self.tmp) / "sl.sh"
+        script.write_text("#!/bin/bash\ninput=$(cat)\necho hi\n" + hb.STATUSLINE_MARK + " (old)\n{ old line; } 2>/dev/null\necho tail\n")
+        settings = Path(self.tmp) / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"type": "command", "command": f"bash {script}"}}))
+        self.assertIn("updated", hb.install_statusline(settings))
+        text = script.read_text()
+        self.assertIn("rate-limits.sh", text)
+        self.assertNotIn("old line", text)
+        self.assertIn("echo tail", text)
+        self.assertEqual(hb.install_statusline(settings), "")
 
 
 if __name__ == "__main__":
