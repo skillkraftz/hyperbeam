@@ -73,6 +73,13 @@ Regenerate the pictures (in the lab): `bash tools/demo/regen`.
 ## Phone memos and ticket comments (`hyperbeam listen`)
 The phone queue (`~/manager/queue.jsonl`: memos, card replies, voice notes, dashbeam ticket comments; `memos.md` until that file exists) and comments on planbeam tickets (projects in `listen_projects` in config.toml, default Life and Plans) are pasted into the main manager pane by a user service (`hyperbeam-listen.service`, set up by `hyperbeam update`), only while that Claude is idle with an empty input box, so items wait while you type or it works. The manager answers with cards (`dashbeam card add`) or a `manager:` ticket comment. `hyperbeam listen --dry-run` shows what would be sent; `--once` checks once. `listen_target = "second"` in config.toml pastes into a second manager pane instead; `listen_pane` (a pane id) or `tmux set -p @hb_listen 1` pick any pane. `hyperbeam work NAME FILE --model opus` picks the worker's model.
 
+## Usage pacing (`hyperbeam pace`)
+A user timer (`hyperbeam-pace.timer`, every 30 min, set up by `hyperbeam update` or `hyperbeam pace --install`) reads the usage the status line saves (`rate-limits.json`) and pastes a `[pace]` line into the main manager pane when it is idle:
+- **Spare 5-hour usage:** in the last 90 min of the window, if the steady-pace projection at the reset is below 85% (and the week is on budget): "pull work forward from night.md, or run audits/research". Once per window.
+- **Week guard:** the week's budget is the elapsed share of the 7 days (x 100) plus 10 points. Over it, or a straight-line projection that reaches 100% before the reset: a "slow down" line to the manager and the same in plain words to you through `dashbeam say`. Once per day. While the week is over budget there are no spare messages.
+- Data older than 2 h: nothing is sent (logged once in `listen.log`).
+- `hyperbeam pace --dry` prints the numbers and what it would send, and sends nothing.
+
 ## The manager's shifts (`hyperbeam shift`, `hyperbeam night`)
 The manager works two shifts of its own: the **afternoon** (12:30-17:30: proposals, designs and questions for tonight's items, ending with one "Tonight's list" question card you answer in the evening) and the **night** (02:00-06:00: the night list, your goals, tomorrow's plan, cleanup, approved project work; one report card in the morning). Timers paste a `[shift]` prompt into the main manager pane when it is idle; a shift also stops when the 5-hour usage reaches 85%.
 - `hyperbeam night add buy a new filter` puts an item on the night list (`~/manager/night.md`); a planbeam ticket labelled `night` counts too. A phone memo or card reply starting `night:` does the same through the manager.
