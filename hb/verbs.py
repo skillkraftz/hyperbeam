@@ -251,8 +251,9 @@ def verbs_facts(path, name):
 # ---------- usage: the numbers claude.ai shows (from Claude Code's status line) plus what the local conversation files can honestly tell ----------
 RATE_FILE = lambda: DATA_DIR / "rate-limits.json"
 STATUSLINE_MARK = "# hyperbeam: rate limits"
-STATUSLINE_SNIPPET = STATUSLINE_MARK + r""" (added by `hyperbeam _hooks`: writes the status line's rate_limits to ~/.local/share/hyperbeam/rate-limits.json)
-{ d="${XDG_DATA_HOME:-$HOME/.local/share}/hyperbeam"; mkdir -p "$d"; printf '%s' "$input" | jq -c '{at: now, five_hour: .rate_limits.five_hour, seven_day: .rate_limits.seven_day} | select(.five_hour != null or .seven_day != null)' > "$d/.rl.tmp" 2>/dev/null && [ -s "$d/.rl.tmp" ] && mv "$d/.rl.tmp" "$d/rate-limits.json"; } 2>/dev/null
+def statusline_snippet():
+    return STATUSLINE_MARK + f""" (added by `hyperbeam _hooks`: merges the status line's rate_limits into ~/.local/share/hyperbeam/rate-limits.json, never lowering a value inside one window)
+{{ printf '%s' "$input" | bash {HERE / "hooks" / "rate-limits.sh"}; }} 2>/dev/null
 """
 
 
@@ -334,13 +335,18 @@ def install_statusline(settings=None):
         return f"statusLine script {script} not found"
     text = script.read_text()
     if STATUSLINE_MARK in text:
-        return ""
+        if "rate-limits.sh" in text:
+            return ""
+        lines = text.split("\n")      # the old two-line snippet (it overwrote the file): swap it for the merging one
+        i = next(k for k, l in enumerate(lines) if STATUSLINE_MARK in l)
+        script.write_text("\n".join(lines[:i] + statusline_snippet().rstrip("\n").split("\n") + lines[i + 2:]))
+        return f"updated the rate-limit snippet in {home_rel(script)}"
     if "input=$(cat)" not in text:
-        return f"{home_rel(script)} does not read its input into $input: add `{STATUSLINE_SNIPPET.splitlines()[1][:50]}...` yourself"
+        return f"{home_rel(script)} does not read its input into $input: add `{statusline_snippet().splitlines()[1][:50]}...` yourself"
     bak = script.with_name(script.name + ".hyperbeam-backup")
     if not bak.exists():
         bak.write_text(text)
-    script.write_text(text.rstrip("\n") + "\n" + STATUSLINE_SNIPPET)
+    script.write_text(text.rstrip("\n") + "\n" + statusline_snippet())
     return f"added the rate-limit snippet to {home_rel(script)} (backup {bak.name})"
 
 

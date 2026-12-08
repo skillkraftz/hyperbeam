@@ -77,6 +77,7 @@ The phone queue (`~/manager/queue.jsonl`: memos, card replies, voice notes, dash
 A user timer (`hyperbeam-pace.timer`, every 30 min, set up by `hyperbeam update` or `hyperbeam pace --install`) reads the usage the status line saves (`rate-limits.json`) and pastes a `[pace]` line into the main manager pane when it is idle:
 - **Spare 5-hour usage:** in the last 90 min of the window, if the steady-pace projection at the reset is below 85% (and the week is on budget): "pull work forward from night.md, or run audits/research". Once per window.
 - **Week guard:** the week's budget is the elapsed share of the 7 days (x 100) plus 10 points. Over it, or a straight-line projection that reaches 100% before the reset: a "slow down" line to the manager and the same in plain words to you through `dashbeam say`. Once per day. While the week is over budget there are no spare messages.
+- `rate-limits.json` never goes backwards: every Claude session's status line writes it through `hooks/rate-limits.sh` (a lock and an atomic rename), which keeps the highest percentage inside one window, lets a later `resets_at` replace the entry and ignores an older one; `hyperbeam update` swaps the old snippet in your status line script for it. Pace also trusts the highest value it has seen for a window.
 - Data older than 2 h: nothing is sent (logged once in `listen.log`).
 - `hyperbeam pace --dry` prints the numbers and what it would send, and sends nothing.
 

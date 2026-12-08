@@ -56,6 +56,25 @@ def pace_five(fh, now):
     return {"used": used, "left": left, "projected": proj, "resets": fh["resets_at"], "spare": max(0, 100 - proj)}
 
 
+def pace_trust_higher(rl, st):
+    """Never act on a value lower than the one already seen for the same window (a stale writer): raise it to the highest seen. Remembers in st["seen"]. -> rl."""
+    if not rl:
+        return rl
+    seen = st.setdefault("seen", {})
+    rl = dict(rl)
+    for k in ("five_hour", "seven_day"):
+        w = rl.get(k)
+        if not w or not w.get("resets_at"):
+            continue
+        w = dict(w)
+        old = seen.get(k)
+        if old and abs(old[0] - w["resets_at"]) < 60:
+            w["used_percentage"] = max(w.get("used_percentage") or 0, old[1])
+        seen[k] = [w["resets_at"], w.get("used_percentage") or 0]
+        rl[k] = w
+    return rl
+
+
 def pace_decide(rl, now, st):
     """-> (stale, five, week, msgs) where msgs = [(kind, key, text)]: what to send now, given the state `st` (what was already sent). Nothing is changed."""
     if not rl or now - (rl.get("at") or 0) > PACE_STALE:
@@ -87,6 +106,9 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
     now = now or time.time()
     rl = rl if rl is not None else rate_limits()
     st = pace_state() if state is None else state
+    rl = pace_trust_higher(rl, st)
+    if state is None and not dry and rl:
+        pace_save(st)
     stale, five, week, msgs = pace_decide(rl, now, st)
     if stale:
         out("pace: no fresh usage data (rate-limits.json missing or older than 2 h): nothing to do")
