@@ -144,6 +144,7 @@ def cmd_update_finish(a):
             refresh_claude_pane(sess)
     restart_menus()
     listen_install()
+    pace_install()
     own = os.environ.get("TMUX_PANE", "")
     panes = claude_panes()
     if not panes:
@@ -220,6 +221,10 @@ def main():
     nt.add_argument("--why", default="")
     nt.add_argument("--dry-run", action="store_true")
     nt.set_defaults(f=cmd_night)
+    pc = sub.add_parser("pace", help="usage pacing: spare 5-hour usage and the weekly budget, checked every 30 min by a timer (--dry, --install)")
+    pc.add_argument("--dry", action="store_true", help="print the decision and numbers, send nothing")
+    pc.add_argument("--install", action="store_true", help="write and enable the 30-minute timer")
+    pc.set_defaults(f=cmd_pace)
     uf = sub.add_parser("_update-finish")
     uf.add_argument("--yes", action="store_true")
     uf.set_defaults(f=cmd_update_finish)
