@@ -171,6 +171,7 @@ CHECKS_JS = r"""
       if (n >= opts.max) break;
       const r = e.getBoundingClientRect();
       if (e.tagName === 'A' && getComputedStyle(e).display === 'inline' && e.parentElement && e.parentElement.textContent.trim().length > e.textContent.trim().length + 8) continue;   // a link inside a sentence
+      if (e.tagName === 'A' && e.closest('p, li')) continue;                               // a link or file chip in running text (a paragraph or list item)
       if (r.width < 40 || r.height < 40) { add('tap-target', e, `${Math.round(r.width)}x${Math.round(r.height)}px, under 40px${e.textContent.trim() ? ' ("' + e.textContent.trim().slice(0, 20) + '")' : ''}`); n++; }
     }
   }
@@ -189,7 +190,13 @@ CHECKS_JS = r"""
   for (const im of document.images) {
     if (n >= opts.max) break;
     if (im.complete && im.naturalWidth === 0 && im.getAttribute('src')) { add('image', im, 'did not load'); n++; }
-    else if (!im.getAttribute('width') && !im.getAttribute('height') && !im.style.width && !im.style.height && !im.closest('svg')) { add('image', im, 'no width/height set (the page jumps when it loads)'); n++; }
+    else if (im.offsetParent === null && getComputedStyle(im).position !== 'fixed') continue;      // not displayed: nothing can jump
+    else if (!im.getAttribute('width') && !im.getAttribute('height') && !im.style.width && !im.style.height && !im.closest('svg')) {
+      const c = im.cloneNode(); c.removeAttribute('src'); c.removeAttribute('srcset'); c.removeAttribute('alt'); im.after(c);   // a stylesheet that sizes the image reserves the room too: an empty copy of it still has a box
+      const r = c.getBoundingClientRect(); c.remove();
+      if (r.width > 0 && r.height > 0) continue;
+      add('image', im, 'no width/height set (the page jumps when it loads)'); n++;
+    }
   }
   return out;
 }
@@ -249,7 +256,7 @@ def _photos():
     return out
 
 
-def run_action(page, act):
+def run_action(page, act, step=300):
     kind, _, arg = act.partition(":")
     if kind == "click":
         if arg.startswith("#tk-tab") and not page.is_visible(arg):      # a ticket's tabs go on a wide screen (both panes show)
@@ -259,6 +266,7 @@ def run_action(page, act):
         page.wait_for_timeout(int(arg))
     elif kind == "js":
         page.evaluate(arg)
+        step = 300
     elif kind == "scroll":
         page.evaluate(f"window.scrollTo(0, {int(arg)})")
     elif kind == "mock":
@@ -280,35 +288,38 @@ def run_action(page, act):
         return
     else:
         raise ValueError(f"unknown action {act!r}")
-    page.wait_for_timeout(300)
+    page.wait_for_timeout(step)
 
 
-def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False):
+def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False, waits=None):
     """-> (findings, shots): findings [{page, size, kind, selector, why}], shots {(page, size): Path}."""
+    w = {"load": 600, "step": 300, "end": 0, **(waits or {})}      # ms: after the page loads, after each click/wait/scroll action, before the checks
     findings, shots = [], {}
     br = pw.chromium.launch()
     for size, kw in sizes(widths).items():
-        ctx = br.new_context(**kw)
+        ctx = br.new_context(service_workers="block", **kw)      # a service worker would serve or refetch behind the shot
         for pg in pages:
             page = ctx.new_page()
             errs = []
             page.on("console", lambda m, errs=errs: errs.append(f"console: {m.text[:160]}") if m.type == "error" else None)
             page.on("pageerror", lambda e, errs=errs: errs.append(f"exception: {str(e)[:160]}"))
-            page.on("requestfailed", lambda r, errs=errs: errs.append(f"request failed: {r.url[:100]}"))
+            page.on("requestfailed", lambda r, errs=errs: None if "ERR_ABORTED" in str(r.failure) else errs.append(f"request failed: {r.url[:100]}"))      # aborted = the page moved on or the run ended
             try:
                 page.goto(urljoin(base, pg["path"]), wait_until="load", timeout=30000)
                 try:
                     page.wait_for_load_state("networkidle", timeout=5000)
                 except Exception:
                     pass
-                page.wait_for_timeout(600)
+                page.wait_for_timeout(w["load"])
                 page.evaluate("() => { window.__hbFixedAtLoad = new WeakSet([...document.querySelectorAll('body *')].filter(e => getComputedStyle(e).position === 'fixed')); }")
                 for act in pg.get("actions", []):
                     try:
-                        run_action(page, act)
+                        run_action(page, act, w["step"])
                     except Exception as e:           # the picture is still taken: it shows what the person would see
                         findings.append({"page": pg["name"], "size": size, "kind": "action-failed", "selector": act, "why": str(e).splitlines()[0][:160]})
                         break
+                if w["end"]:
+                    page.wait_for_timeout(w["end"])
                 f = out / f"{safe(pg['name'])}-{size}.png"
                 page.screenshot(path=str(f), full_page=full)
                 shots[(pg["name"], size)] = f
@@ -316,7 +327,7 @@ def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False):
                     findings.append({"page": pg["name"], "size": size, **x})
             except Exception as e:
                 findings.append({"page": pg["name"], "size": size, "kind": "page-failed", "selector": pg["path"], "why": str(e).splitlines()[0][:200]})
-            for e in dict.fromkeys(errs):
+            for e in ([] if pg.get("expect_errors") else dict.fromkeys(errs)):      # expect_errors: the page fails on purpose (its errors are the point)
                 findings.append({"page": pg["name"], "size": size, "kind": "console-error", "selector": "console", "why": e})
             page.close()
         ctx.close()
@@ -569,7 +580,7 @@ def main(argv=None):
             base = spec["base"]
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
-            findings, shots = shoot(pw, base, pages, out, widths, a.full)
+            findings, shots = shoot(pw, base, pages, out, widths, a.full, spec.get("waits"))
     finally:
         if proc:
             stop_demo(proc)

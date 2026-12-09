@@ -8,6 +8,9 @@ port = 3140
 live_url = "http://127.0.0.1:3140"
 demo = "uv run dashbeam demo --port $PORT"
 demo_timeout = 90
+load_wait = 1400   # surfaces.py: 1400 after load, 500 after each action, 450 before the checks
+step_wait = 500
+end_wait = 450
 [shots.readme_images]
 "docs/img/dashbeam-hud.png" = "inbox"
 "docs/img/dashbeam-inbox.png" = "inbox"
@@ -22,6 +25,7 @@ demo_timeout = 90
 
 [[shots.pages]]
 name = "inbox-offline"
+expect_errors = true   # fails on purpose
 path = "/?tab=inbox"
 actions = ["offline:2"]
 
@@ -235,6 +239,7 @@ actions = ["mock:voice", "fakemic", "js:micToggle(el('j-mic'), 'manager', el('j-
 
 [[shots.pages]]
 name = "mic-no-copy-kept"
+expect_errors = true   # fails on purpose
 path = "/?dock=talk"
 actions = ["mock:voicedown", "fakemic", "js:VSTORE.put = async () => false", "js:micToggle(el('dk-mic'), 'manager', el('dk-msg'), () => {})", "wait:300", "js:micToggle(el('dk-mic'), 'manager', el('dk-msg'), () => {})", "wait:600"]
 

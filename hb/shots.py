@@ -15,7 +15,7 @@ def shots_spec(name, manifest, mode="live", readme=False, widths=None):
             raise ValueError(f"{name}: every [[shots.pages]] needs a name and a path starting with /, got {p!r}")
         if (p.get("demo_only") and mode == "live") or (p.get("live_only") and mode == "demo"):      # demo_only: needs the made-up data; live_only: a page of the real data
             continue
-        pages.append({"name": str(p["name"]), "path": p["path"], "actions": [str(x) for x in p.get("actions", [])]})
+        pages.append({"name": str(p["name"]), "path": p["path"], "actions": [str(x) for x in p.get("actions", [])], "expect_errors": bool(p.get("expect_errors"))})
     if not pages:
         raise ValueError(f"{name}: [shots] has no [[shots.pages]] for {mode} mode")
     if mode == "live" and not sh.get("live_url"):
@@ -24,6 +24,9 @@ def shots_spec(name, manifest, mode="live", readme=False, widths=None):
         raise ValueError(f"{name}: [shots] has no demo command (a command that starts the app with made-up data on $PORT); use --live")
     spec = {"project": name, "base": sh["live_url"] if mode == "live" else "demo", "mode": mode, "pages": pages,
             "readme_images": {k: v for k, v in sh.get("readme_images", {}).items() if v in {p["name"] for p in pages}}}      # a README picture whose page is not shot in this mode is left out
+    waits = {k: int(sh[f"{k}_wait"]) for k in ("load", "step", "end") if f"{k}_wait" in sh}      # manifest: load_wait, step_wait, end_wait (ms)
+    if waits:
+        spec["waits"] = waits
     ws = widths or sh.get("phone_widths")           # --widths beats the manifest; neither: the tool's default (390, 360)
     if ws:
         if not isinstance(ws, list) or not ws or not all(isinstance(w, int) and 280 <= w <= 1000 for w in ws):
