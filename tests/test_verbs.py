@@ -91,6 +91,47 @@ class UpdateSince(UpdateBase):
         self.assertTrue(any("nothing changed" in l for l in lines), lines)
 
 
+class UpdateUntracked(UpdateBase):
+    """The pull brings a file that exists untracked in the checkout."""
+
+    def incoming(self, files):
+        before = self.repo.git("rev-parse", "main")
+        self.repo.merge_pr(5, files)
+        self.repo.git("reset", "-q", "--hard", before)
+
+    def test_untracked_file_is_moved_aside_and_pull_retried(self):
+        self.incoming(["new.lock", "sub/deep.txt"])
+        self.repo.write("new.lock", "mine\n")
+        self.repo.write("sub/deep.txt", "mine too\n")
+        lines = []
+        self.assertEqual(hb.verb_update("proj", self.repo.r, lines.append), 0, lines)
+        self.assertEqual((self.repo.r / "new.lock").read_text(), "5\n")
+        asides = list((hb.project_dir("proj", self.repo.r) / "aside").glob("*/new.lock"))
+        self.assertEqual([a.read_text() for a in asides], ["mine\n"])
+        self.assertEqual((asides[0].parent / "sub" / "deep.txt").read_text(), "mine too\n")
+        self.assertTrue(any("moved 2 untracked files" in l and "new.lock" in l for l in lines), lines)
+
+    def test_tracked_local_changes_still_stop(self):
+        self.incoming(["new.lock"])
+        self.repo.write("uv.lock", "edited\n")
+        lines = []
+        self.assertEqual(hb.verb_update("proj", self.repo.r, lines.append), 1)
+        self.assertTrue(lines[0].startswith("refused"), lines)
+
+    def test_other_pull_failures_still_stop(self):
+        self.repo.write("local.txt", "x\n")
+        self.repo.commit("local only")                   # diverged from origin
+        other = self.repo.d / "o2"
+        import subprocess
+        subprocess.run(["git", "clone", "-q", str(self.repo.o), str(other)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(other), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(["git", "-C", str(other), "push", "-q", "origin", "main"], check=True, capture_output=True)
+        lines = []
+        self.assertEqual(hb.verb_update("proj", self.repo.r, lines.append), 1)
+        self.assertTrue(any(l.startswith("pull failed") for l in lines), lines)
+        self.assertFalse((hb.project_dir("proj", self.repo.r) / "aside").exists())
+
+
 class UpdateOwn(UpdateBase):
     """The project's own update verb."""
 
