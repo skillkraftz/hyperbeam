@@ -5,7 +5,7 @@ path = "~/projects/moneybeam"
 port = 3120
 
 [commands]
-test = "uv run --group dev pytest"
+test = "uv run --group dev pytest -n auto"
 version = "moneybeam version"
 help = "moneybeam help"
 # install and update are left out on purpose: both restart moneybeam.service.
