@@ -1,1 +1,28 @@
+# jambeam: endless music over USB MIDI, with a web page + API (stdlib http.server, 127.0.0.1 only: it answers localhost and *.ts.net Host names).
+# The service is started by hyperbeam. For the phone: `tailscale serve --bg --https=8450 http://127.0.0.1:3150` (what `jambeam ui --tailscale` runs; it is
+# the same way dashbeam, moneybeam, daybeam and dotwork are shared). dashbeam's LINKS table needs "jambeam": TAILNET + ":8450" for the tap-to-open link.
 path = "~/projects/jambeam"
+port = 3150
+
+[[service]]
+name = "run"
+cmd = "uv run jambeam run --http-port $HB_PORT"     # starts stopped, press Start on the page; add `--port fake` to play nowhere (tests, no keyboard plugged in)
+
+[commands]
+test = "uv run pytest -q"
+version = "uv run jambeam version"
+help = "uv run jambeam help"
+
+# `hyperbeam shots jambeam --demo`: the page on made-up data with a fake port (`uv run jambeam demo`).
+[shots]
+live_url = "http://127.0.0.1:3150"
+demo = "uv run jambeam demo --http-port $PORT"
+demo_timeout = 60
+[shots.readme_images]
+"docs/img/web-phone-390.png" = "page"
+"docs/img/web-desktop.png" = "page"
+
+[[shots.pages]]
+name = "page"
+path = "/"
+actions = ["wait:500"]
