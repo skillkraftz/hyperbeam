@@ -89,6 +89,13 @@ class Services(unittest.TestCase):
         p = hb.status_json()[0]
         self.assertEqual((p["session"], p["dot"], p["services"][0]["state"]), (False, None, "down"))
 
+    def test_status_json_manifest_url_is_share_url_without_share_port(self):
+        hb.project_status = lambda n, m: ("green", "running")
+        p = hb.project_json("x", {"url": "https://box.ts.net"}, "/nonexistent", set(), None)
+        self.assertEqual((p["url"], p["share_url"]), (None, "https://box.ts.net"))
+        p = hb.project_json("x", {"url": "https://box.ts.net", "port": 3111}, "/nonexistent", set(), None)
+        self.assertEqual((p["url"], p["share_url"]), ("http://127.0.0.1:3111", "https://box.ts.net"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -594,7 +594,7 @@ def project_json(name, man, path, run_set, host):
                "open_prs": len(prs or []), "repo_url": f"https://github.com/{slug}" if slug else None}
     return {"name": name, "path": str(path), "port": port, "share_port": share,
             "url": f"http://127.0.0.1:{port}" if port else None,
-            "share_url": f"https://{host}:{share}" if share and host else None,
+            "share_url": f"https://{host}:{share}" if share and host else (man.get("url") if not share else None),
             "session": running, "services": services,
             "dot": st[0] if st else None, "problems": red_findings(name, man) if running else [],
             "worker": worker_sess(name) in run_set, "git": git}

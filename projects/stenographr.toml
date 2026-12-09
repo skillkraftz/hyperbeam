@@ -1,6 +1,7 @@
-# stenographr is a CLI (local speech-to-text), nothing to serve: no port, no services.
+# stenographr is a CLI (local speech-to-text); its phone page is started by hand, so no services.
 # `stenographr` runs from this checkout (uv tool install --editable .), so there is nothing to keep running.
 path = "~/projects/stenographr"
+port = 3111     # `stenographr phone` listens here (README); no services: the dot only reflects the port
 url = "https://xps-1.tail9babd7.ts.net"     # `stenographr phone --tailscale` serves its phone page on tailnet port 443
 
 [commands]
