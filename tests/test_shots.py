@@ -46,6 +46,8 @@ class Spec(unittest.TestCase):
             names = [p["name"] for p in s["pages"]]
             self.assertEqual(len(names), len(set(names)), n)
             self.assertTrue(set(s["readme_images"].values()) <= set(names), n)
+            raw = {p["name"] for p in m["shots"]["pages"]}      # shots_spec drops unknown names, so check the manifest itself
+            self.assertEqual(set(m["shots"].get("readme_images", {}).values()) - raw, set(), n)
             self.assertFalse([p for p in m["shots"]["pages"] if p.get("demo_only") and p.get("live_only")], n)
             self.assertTrue(any("demo=" in p["path"] for p in m["shots"]["pages"]) <= all(p.get("demo_only") for p in m["shots"]["pages"] if "demo=" in p["path"]), n)
             if "demo" in m["shots"]:

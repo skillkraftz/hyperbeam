@@ -13,13 +13,17 @@ demo_timeout = 90
 "docs/img/dashbeam-inbox.png" = "inbox"
 "docs/img/dashbeam-card.png" = "card-question-with-reply"
 "docs/img/dashbeam-legend.png" = "inbox-legend"
-"docs/img/dashbeam-history.png" = "inbox-history-sent"
-"docs/img/dashbeam-controls.png" = "controls"
+"docs/img/dashbeam-history.png" = "dock-history-search"
+"docs/img/dashbeam-controls.png" = "dock-lights"
 "docs/img/dashbeam-projects.png" = "projects"
 "docs/img/dashbeam-shots.png" = "shots-list"
 "docs/img/dashbeam-goals.png" = "goals"
 "docs/img/dashbeam-journal.png" = "journal"
 
+[[shots.pages]]
+name = "inbox-offline"
+path = "/?tab=inbox"
+actions = ["offline:2"]
 
 [[shots.pages]]
 name = "inbox"
@@ -30,30 +34,8 @@ name = "inbox-quest-week"
 path = "/?tab=inbox&quest=week"
 
 [[shots.pages]]
-name = "inbox-show-more-messages"
-path = "/?tab=inbox&quest=today"
-actions = ["click:#chat-more"]
-
-[[shots.pages]]
-name = "inbox-history-sent"
-path = "/?tab=inbox&quest=today&hist=sent&hexp=1"
-
-[[shots.pages]]
-name = "inbox-history-voice"
-path = "/?tab=inbox&quest=today&hist=voice"
-
-[[shots.pages]]
-name = "inbox-history-closed"
-path = "/?tab=inbox&quest=today&hist=closed"
-
-[[shots.pages]]
-name = "inbox-history-work"
-path = "/?tab=inbox&quest=today&hist=work"
-
-[[shots.pages]]
-name = "inbox-history-work-more"
-path = "/?tab=inbox&quest=today&hist=work"
-actions = ["click:[data-hmore=work]", "wait:600"]
+name = "inbox-quest-all"
+path = "/?tab=inbox&quest=all"
 
 [[shots.pages]]
 name = "inbox-legend"
@@ -66,8 +48,18 @@ path = "/?tab=inbox&demo=empty&quest=today"
 demo_only = true
 
 [[shots.pages]]
+name = "inbox-proposals-warning"
+path = "/?tab=inbox&quest=today&demo=warn"
+demo_only = true
+
+
+[[shots.pages]]
+name = "inbox-quest-all-filter"
+path = "/?tab=inbox&quest=all&qf=desk"
+
+[[shots.pages]]
 name = "inbox-all-sources-down"
-path = "/?tab=inbox&demo=down&quest=today&hist=sent"
+path = "/?tab=inbox&demo=down&quest=today"
 demo_only = true
 
 [[shots.pages]]
@@ -100,15 +92,26 @@ path = "/?demo=down"
 demo_only = true
 
 [[shots.pages]]
+name = "hud-usage-unknown"
+path = "/?demo=warn"
+demo_only = true
+
+
+[[shots.pages]]
 name = "card-question-with-reply"
 path = "/?card=c-1205-1001-a"
 demo_only = true
 
 [[shots.pages]]
+name = "card-question-chat-tab"
+path = "/?card=c-1205-1001-a"
+actions = ["js:document.getElementById('cd-tab-chat').click()", "wait:300"]
+
+[[shots.pages]]
 name = "card-question-close-ask"
 path = "/?card=c-1205-1001-a"
-demo_only = true
 actions = ["click:[data-close=done]"]
+demo_only = true
 
 [[shots.pages]]
 name = "card-decision"
@@ -141,18 +144,121 @@ path = "/?card=c-0101-0000-z"
 demo_only = true
 
 [[shots.pages]]
+name = "talk-thread"
+path = "/?tab=inbox&quest=today"
+
+[[shots.pages]]
+name = "talk-message-sheet"
+path = "/?tab=inbox&msg=last"
+
+[[shots.pages]]
+name = "talk-ticket-chip"
+path = "/?tab=inbox&msg=put+the+outline"
+
+[[shots.pages]]
+name = "talk-convo-pinned"
+path = "/?tab=inbox&msg=pin"
+
+[[shots.pages]]
+name = "dock-talk-pinned"
+path = "/?dock=talk"
+
+[[shots.pages]]
+name = "talk-convo-six"
+path = "/?tab=inbox&msg=cupboard"
+
+[[shots.pages]]
+name = "talk-table"
+path = "/?tab=inbox&msg=Week+50+budget"
+
+[[shots.pages]]
+name = "talk-long-memo"
+path = "/?tab=inbox&msg=a+long+one+about+the+kitchen"
+
+[[shots.pages]]
+name = "talk-not-delivered"
+path = "/?tab=inbox&msg=Thursday+is+better"
+
+[[shots.pages]]
+name = "talk-unseen-dot"
+path = "/?talkseen=1"
+
+[[shots.pages]]
+name = "talk-empty"
+path = "/?tab=inbox&demo=empty"
+demo_only = true
+
+
+[[shots.pages]]
+name = "talk-down"
+path = "/?tab=inbox&demo=down"
+demo_only = true
+
+
+[[shots.pages]]
+name = "voice-not-sent-retry"
+path = "/?demo=voicefail&vpend=1"
+actions = ["wait:600"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "voice-cant-be-sent"
+path = "/?vpend=refused"
+actions = ["wait:600"]
+
+[[shots.pages]]
+name = "bubble-docked-packed"
+path = "/?tab=inbox&quest=all&demo=packed"
+actions = ["scroll:500"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "mic-switch-sent-and-recording"
+path = "/?dock=talk"
+actions = ["mock:voice", "fakemic", "js:document.getElementById('ch-mic').click()", "wait:300", "js:micToggle(el('dk-mic'), 'manager', el('dk-msg'), () => {})"]
+
+[[shots.pages]]
+name = "bubble-top-right-idle"
+path = "/?tab=inbox&quest=today"
+
+[[shots.pages]]
+name = "rec-floating-stop-scrolled"
+path = "/?tab=inbox&quest=all"
+actions = ["mock:voice", "fakemic", "js:micToggle(el('ch-mic'), 'manager', el('ch-msg'), () => {})", "wait:300", "scroll:900"]
+
+[[shots.pages]]
+name = "rec-floating-stop-in-ticket"
+path = "/#/task/102"
+actions = ["mock:voice", "fakemic", "js:micToggle(el('j-mic'), 'manager', el('j-msg'), () => {})", "wait:300"]
+
+[[shots.pages]]
+name = "mic-no-copy-kept"
+path = "/?dock=talk"
+actions = ["mock:voicedown", "fakemic", "js:VSTORE.put = async () => false", "js:micToggle(el('dk-mic'), 'manager', el('dk-msg'), () => {})", "wait:300", "js:micToggle(el('dk-mic'), 'manager', el('dk-msg'), () => {})", "wait:600"]
+
+[[shots.pages]]
+name = "photos-composer-talk"
+path = "/?tab=inbox&quest=today"
+actions = ["upload:#ch-text"]
+
+[[shots.pages]]
+name = "photos-composer-dock"
+path = "/?dock=talk"
+actions = ["upload:#dk-text"]
+
+[[shots.pages]]
+name = "photos-talk-message"
+path = "/?tab=inbox&msg=cupboard"
+
+[[shots.pages]]
 name = "talk-dock-empty"
 path = "/?newmsg=1"
 
 [[shots.pages]]
 name = "talk-dock-draft"
-path = "/?tab=controls&draft=Remind%20me%20to%20call%20the%20plumber%20back%20on%20Monday"
-
-[[shots.pages]]
-name = "talk-dock-reply-or-new"
-path = "/?card=c-1205-1001-a&draft=Take%20Ace%2C%20thanks"
-demo_only = true
-actions = ["click:#dk-send"]
+path = "/?draft=Remind%20me%20to%20call%20the%20plumber%20back%20on%20Monday"
 
 [[shots.pages]]
 name = "sheet-block"
@@ -167,8 +273,8 @@ actions = ["wait:1200"]
 [[shots.pages]]
 name = "sheet-today-ticket-open"
 path = "/?sheet=today&tk=49"
-demo_only = true
 actions = ["wait:1200"]
+demo_only = true
 
 [[shots.pages]]
 name = "sheet-week"
@@ -194,6 +300,12 @@ path = "/?sheet=week&demo=empty"
 demo_only = true
 
 [[shots.pages]]
+name = "sheet-system-usage-unknown"
+path = "/?sheet=system&demo=warn"
+demo_only = true
+
+
+[[shots.pages]]
 name = "sheet-system-down"
 path = "/?sheet=system&demo=down"
 demo_only = true
@@ -204,31 +316,155 @@ path = "/?sheet=block&demo=down"
 demo_only = true
 
 [[shots.pages]]
-name = "controls"
+name = "routine-morning-before"
+path = "/?sheet=routine&kind=morning&demo=morning"
+actions = ["wait:1200"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "routine-morning-after"
+path = "/?sheet=routine&kind=morning&demo=morning-up"
+actions = ["wait:1200"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "routine-night"
+path = "/?sheet=routine&kind=night&demo=morning"
+actions = ["wait:1200"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "hud-now-not-up"
+path = "/?demo=morning"
+actions = ["wait:1200"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "hud-now-shifted"
+path = "/?demo=morning-up"
+actions = ["wait:1200"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "sheet-today-shifted"
+path = "/?sheet=today&demo=morning-up"
+actions = ["wait:1200"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "sheet-week-points"
+path = "/?sheet=week&demo=morning-up"
+actions = ["wait:1200"]
+demo_only = true
+
+
+[[shots.pages]]
+name = "dock-talk"
+path = "/?dock=talk"
+
+[[shots.pages]]
+name = "dock-talk-empty"
+path = "/?dock=talk&demo=empty"
+demo_only = true
+
+
+[[shots.pages]]
+name = "dock-music"
+path = "/?dock=music"
+
+[[shots.pages]]
+name = "dock-music-empty"
+path = "/?dock=music&demo=empty"
+demo_only = true
+
+
+[[shots.pages]]
+name = "dock-music-down"
+path = "/?dock=music&demo=down"
+demo_only = true
+
+
+[[shots.pages]]
+name = "dock-lights"
+path = "/?dock=lights"
+
+[[shots.pages]]
+name = "dock-lights-all"
+path = "/?light=all"
+
+[[shots.pages]]
+name = "dock-lights-room"
+path = "/?light=Kitchen"
+
+[[shots.pages]]
+name = "dock-history-sent"
+path = "/?dock=hist&hist=sent&hexp=1"
+
+[[shots.pages]]
+name = "dock-history-voice"
+path = "/?hist=voice"
+
+[[shots.pages]]
+name = "dock-history-closed"
+path = "/?hist=closed"
+
+[[shots.pages]]
+name = "dock-history-work"
+path = "/?hist=work"
+
+[[shots.pages]]
+name = "dock-history-work-more"
+path = "/?hist=work"
+actions = ["click:[data-hmore=work]", "wait:600"]
+
+[[shots.pages]]
+name = "dock-history-down"
+path = "/?hist=sent&demo=down"
+demo_only = true
+
+
+[[shots.pages]]
+name = "dock-history-search"
+path = "/?dock=hist"
+actions = ["js:(()=>{const i=document.getElementById('hq');i.value='canning servings';i.dispatchEvent(new Event('input',{bubbles:true}));})()", "wait:900"]
+
+[[shots.pages]]
+name = "dock-history-search-talk"
+path = "/?dock=hist"
+actions = ["js:(()=>{const i=document.getElementById('hq');i.value='canning servings';i.dispatchEvent(new Event('input',{bubbles:true}));})()", "wait:900", "click:[data-skind=talk]", "wait:600"]
+
+[[shots.pages]]
+name = "dock-history-search-typo"
+path = "/?dock=hist"
+actions = ["js:(()=>{const i=document.getElementById('hq');i.value='serving cannnig';i.dispatchEvent(new Event('input',{bubbles:true}));})()", "wait:900"]
+
+[[shots.pages]]
+name = "dock-history-search-none"
+path = "/?dock=hist"
+actions = ["js:(()=>{const i=document.getElementById('hq');i.value='zzqx nothing';i.dispatchEvent(new Event('input',{bubbles:true}));})()", "wait:900"]
+
+[[shots.pages]]
+name = "dock-settings"
+path = "/?dock=settings"
+
+[[shots.pages]]
+name = "dock-tab-switch"
+path = "/?dock=talk"
+actions = ["click:#dk-tabs [data-dk=lights]"]
+
+[[shots.pages]]
+name = "dock-old-link-controls"
 path = "/?tab=controls"
 
 [[shots.pages]]
-name = "controls-light-all"
-path = "/?tab=controls&light=all"
-
-[[shots.pages]]
-name = "controls-light-room"
-path = "/?tab=controls&light=Kitchen"
-demo_only = true
-
-[[shots.pages]]
-name = "controls-settings"
-path = "/?tab=controls&settings=1"
-
-[[shots.pages]]
-name = "controls-empty"
-path = "/?tab=controls&demo=empty"
-demo_only = true
-
-[[shots.pages]]
-name = "controls-down"
-path = "/?tab=controls&demo=down"
-demo_only = true
+name = "dock-over-projects"
+path = "/?tab=projects&dock=music"
 
 [[shots.pages]]
 name = "projects"
@@ -276,6 +512,12 @@ demo_only = true
 name = "goals-empty"
 path = "/?tab=goals&demo=empty"
 demo_only = true
+
+[[shots.pages]]
+name = "goals-warning"
+path = "/?tab=goals&demo=warn"
+demo_only = true
+
 
 [[shots.pages]]
 name = "goals-down"
@@ -326,6 +568,10 @@ path = "/?tab=recipes&rchips=can,dinner"
 demo_only = true
 
 [[shots.pages]]
+name = "recipes-trim"
+path = "/?tab=recipes&rchips=can,fits-trim&rsort=protein"
+
+[[shots.pages]]
 name = "recipes-no-match"
 path = "/?tab=recipes&rq=zzz"
 demo_only = true
@@ -350,10 +596,44 @@ path = "/#/task/102"
 demo_only = true
 
 [[shots.pages]]
+name = "ticket-tab-description"
+path = "/#/task/102"
+actions = ["click:#tk-tab-desc"]
+
+[[shots.pages]]
+name = "ticket-history-folded"
+path = "/#/task/102"
+actions = ["click:#tk-tab-desc", "js:document.getElementById('tk-info').scrollTop=99999"]
+
+[[shots.pages]]
+name = "ticket-history-open"
+path = "/#/task/102"
+actions = ["click:#tk-tab-desc", "click:#tk-desc details.dfold summary", "js:document.getElementById('tk-info').scrollTop=99999"]
+
+[[shots.pages]]
+name = "ticket-chat-from-talk"
+path = "/#/task/102"
+actions = ["click:#tk-tab-chat"]
+
+[[shots.pages]]
+name = "ticket-tab-chat"
+path = "/#/task/102"
+actions = ["click:#tk-tab-chat"]
+
+[[shots.pages]]
 name = "ticket-mark-done-ask"
 path = "/#/task/102"
-demo_only = true
 actions = ["click:#tk-done"]
+demo_only = true
+
+[[shots.pages]]
+name = "ticket-file-chip"
+path = "/#/task/101"
+
+[[shots.pages]]
+name = "ticket-file-chip-error"
+path = "/#/task/101"
+actions = ["mock:file", "click:#tk-tab-chat", "click:#ticket .fchip button[data-fa=open]", "wait:300"]
 
 [[shots.pages]]
 name = "ticket-done"
@@ -366,10 +646,55 @@ path = "/#/task/401"
 demo_only = true
 
 [[shots.pages]]
+name = "ticket-recipe-cook-it"
+path = "/#/task/413"
+
+[[shots.pages]]
+name = "ticket-recipe-can-it"
+path = "/#/task/413"
+actions = ["click:#tk-tab-can"]
+
+[[shots.pages]]
+name = "pantry"
+path = "/?tab=recipes&pantry=1"
+
+[[shots.pages]]
+name = "pantry-count-edit"
+path = "/?tab=recipes&pantry=1&pitem=black-beans"
+
+[[shots.pages]]
+name = "pantry-shopping"
+path = "/?tab=recipes&pantry=shop"
+
+[[shots.pages]]
+name = "pantry-spot-check"
+path = "/?tab=recipes&pantry=check"
+
+[[shots.pages]]
+name = "pantry-empty"
+path = "/?tab=recipes&pantry=1&demo=empty"
+demo_only = true
+
+
+[[shots.pages]]
+name = "pantry-down"
+path = "/?tab=recipes&pantry=1&demo=down"
+demo_only = true
+
+
+[[shots.pages]]
+name = "recipes-chips"
+path = "/?tab=recipes"
+
+[[shots.pages]]
+name = "canning"
+path = "/?tab=recipes&canning=1"
+
+[[shots.pages]]
 name = "ticket-recipe-replace"
 path = "/#/task/401"
-demo_only = true
 actions = ["click:[data-ract=replace]"]
+demo_only = true
 
 [[shots.pages]]
 name = "ticket-not-found"
@@ -380,4 +705,3 @@ demo_only = true
 name = "ticket-down"
 path = "/?demo=down#/task/102"
 demo_only = true
-
