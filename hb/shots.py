@@ -50,7 +50,7 @@ def worktree_of(proj, path):
 
 
 def cmd_shots(a):
-    """hyperbeam shots PROJECT [--live|--demo] [--zip] [--readme] [--dir WORKTREE]: see CLAUDE.md / docs/REFERENCE.md. Output: ~/.local/share/hyperbeam/shots/PROJECT/DATE-TIME/ (+ `latest`)."""
+    """hyperbeam shots PROJECT [--live|--demo] [--zip] [--readme] [--full] [--dir WORKTREE]: see CLAUDE.md / docs/REFERENCE.md. Output: ~/.local/share/hyperbeam/shots/PROJECT/DATE-TIME/ (+ `latest`)."""
     name = a.project
     man = load_manifests().get(name)
     if man is None:
@@ -78,7 +78,7 @@ def cmd_shots(a):
     dest = shots_dest(name)
     out_in_lab = f"{LAB_HOME}/shots-out/{name}/{dest.name}"
     cmd = ["--", f"{LAB_HOME}/tools/shots/shots", "--spec", json.dumps(spec), "--out", out_in_lab]
-    cmd += ["--zip"] * bool(a.zip) + ["--readme"] * bool(a.readme)
+    cmd += ["--zip"] * bool(a.zip) + ["--readme"] * bool(a.readme) + ["--full"] * bool(getattr(a, "full", False))
     ns = types.SimpleNamespace(action="run", dir=str(proj), name=name, why=f"shots {name} {spec['mode']}", fresh=False, timeout=a.timeout, cmd=cmd,
                                collect=out_in_lab, collect_to=dest, quiet=False)
     rc = cmd_lab(ns)
