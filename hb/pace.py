@@ -1,9 +1,14 @@
-# hyperbeam, part 'pace': `hyperbeam pace [--dry|--install]`, run by a user timer every 30 min. Reads rate-limits.json (the status line's rate_limits): tells the manager pane when the
+# hyperbeam, part 'pace': `hyperbeam pace [--dry|--install]`, run by a user timer every 15 min. Reads rate-limits.json (the status line's rate_limits): tells the manager pane when the
 # 5-hour window will end with spare usage (pull work forward), and warns (manager pane + one dashbeam message a day) when the week is over budget. No imports of its own.
 PACE_UNIT = "hyperbeam-pace"
 PACE_STALE = 2 * 3600          # rate-limits.json older than this: do nothing
-PACE_SPARE_WITHIN = 90 * 60    # only in the last 90 min of the 5-hour window
-PACE_SPARE_BELOW = 85          # projected use at the reset below this = spare
+PACE_SPARE_BELOW = 60          # projected use at the reset below this = spare, at any time in the window
+PACE_SPARE_LATE_WITHIN = 90 * 60   # ... and in the last 90 min, below PACE_SPARE_LATE_BELOW
+PACE_SPARE_LATE_BELOW = 85
+PACE_REPEAT = 45 * 60          # no second spare nudge sooner than this ...
+PACE_REPEAT_RISE = 10          # ... unless usage rose by this many points since the last one
+PACE_REPEAT_LEFT = 60 * 60     # ... or the window went under this many seconds left since the last one
+PACE_AUDIT_DAYS = 3
 PACE_WEEK_MARGIN = 10          # points over the straight-line weekly budget that still count as on budget
 
 
@@ -85,11 +90,39 @@ def pace_decide(rl, now, st):
         run = f"at this rate it runs out ~{pace_when(week['runs_out'])}" if week["runs_out"] else f"above this week's budget of {round(week['budget'])}%"
         key = time.strftime("%F", time.localtime(now))
         msgs.append(("week", key, f"[pace] week: {round(week['used'])}% used, resets {pace_when(week['resets'])}, {run}. Slow down: no spare pulls; night shift only the top items."))
-    elif five and five["left"] <= PACE_SPARE_WITHIN and five["projected"] < PACE_SPARE_BELOW:
-        msgs.append(("spare", str(round(five["resets"] / 600)),
-                     f"[pace] 5-hour window: {round(five['used'])}% used, {round(five['left'] / 60)} min left, ~{round(five['spare'])}% spare. "
-                     "Pull work forward from ~/manager/night.md (one worker per project), or run audits/research."))
+    elif pace_spare_wanted(five, st, now):
+        un = pace_unaudited(now)
+        aud = f"read-only audits of projects not audited in {PACE_AUDIT_DAYS}+ days ({', '.join(un)})" if un else f"nothing is overdue for an audit ({PACE_AUDIT_DAYS}+ days)"
+        msgs.append(("spare", str(now),
+                     f"[pace] 5-hour window: {round(five['used'])}% used, {round(five['left'] / 60)} min left, ~{round(five['spare'])}% spare (projected {round(five['projected'])}% at the reset). "
+                     f"Pull: ~/manager/night.md open items first, then {aud}."))
     return False, five, week, msgs
+
+
+def pace_unaudited(now, days=PACE_AUDIT_DAYS):
+    """Names of the projects (manifests) with no worker report whose task mentions an audit in the last `days` days."""
+    recent = set()
+    for f in (DATA_DIR / "projects").glob("*/reports/*.md"):
+        try:
+            r = parse_report(f)
+        except OSError:
+            continue
+        if r and re.search(r"audit", r["task"], re.I) and now - report_time(r) < days * 86400:
+            recent.add(sanitize(r["project"]))
+    return [n for n in load_manifests() if sanitize(n) not in recent]
+
+
+def pace_spare_wanted(five, st, now):
+    """Is a spare nudge due: spare enough, and not a repeat of the last one (45 min) unless the picture changed (usage +10 points, or under 60 min left now and not then)?"""
+    if not five or not (five["projected"] < PACE_SPARE_BELOW or (five["left"] <= PACE_SPARE_LATE_WITHIN and five["projected"] < PACE_SPARE_LATE_BELOW)):
+        return False
+    last = st.get("spare_info")
+    if not last:
+        return True
+    t, used, left, resets = last
+    if abs(resets - five["resets"]) >= 60:      # another window
+        return now - t >= PACE_REPEAT
+    return now - t >= PACE_REPEAT or five["used"] >= used + PACE_REPEAT_RISE or (five["left"] < PACE_REPEAT_LEFT <= left)
 
 
 def pace_say_default(text):
@@ -110,6 +143,9 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
     if state is None and not dry and rl:
         pace_save(st)
     stale, five, week, msgs = pace_decide(rl, now, st)
+    if msgs and in_window("night", time.localtime(now)):      # the config's night window (shift_night): no nudges
+        out("pace: night window, not nudging")
+        msgs = []
     if stale:
         out("pace: no fresh usage data (rate-limits.json missing or older than 2 h): nothing to do")
         if not dry and rl and st.get("stale") != rl.get("at"):
@@ -127,7 +163,7 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
         out("pace: nothing to send")
     for kind, key, text in msgs:
         sent = st.get(kind) == key
-        out(f"pace: {kind}: " + ("already sent for this " + ("day" if kind == "week" else "window") if sent else text))
+        out(f"pace: {kind}: " + ("already sent for this day" if sent else text))
         if dry or sent:
             continue
         if paste is None:
@@ -141,6 +177,8 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
             out("pace: the manager is busy or not running; next run")
             continue
         st[kind] = key
+        if kind == "spare":
+            st["spare_info"] = [now, five["used"], five["left"], five["resets"]]
         if kind == "week":
             try:
                 say(pace_plain(text))
@@ -155,7 +193,7 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
 def pace_units():
     exe = HERE / "hyperbeam"
     return {PACE_UNIT + ".service": f"[Unit]\nDescription=hyperbeam: usage pacing check\n\n[Service]\nType=oneshot\nExecStart={exe} pace\n",
-            PACE_UNIT + ".timer": "[Unit]\nDescription=hyperbeam: usage pacing check every 30 min\n\n[Timer]\nOnCalendar=*:00,30:00\nPersistent=false\n\n[Install]\nWantedBy=timers.target\n"}
+            PACE_UNIT + ".timer": "[Unit]\nDescription=hyperbeam: usage pacing check every 15 min\n\n[Timer]\nOnCalendar=*:00,15,30,45:00\nPersistent=false\n\n[Install]\nWantedBy=timers.target\n"}
 
 
 def pace_install(say=print):
@@ -174,7 +212,7 @@ def pace_install(say=print):
 
 
 def cmd_pace(a):
-    """hyperbeam pace [--dry] [--install]: the usage pacing check (the timer runs it every 30 min)."""
+    """hyperbeam pace [--dry] [--install]: the usage pacing check (the timer runs it every 15 min)."""
     if a.install:
         return pace_install()
     pace_run(dry=a.dry)
