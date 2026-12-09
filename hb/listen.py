@@ -248,6 +248,10 @@ def cmd_listen(a):
                     listen_log("shift: usage over the limit, stopping the shift")
             except Exception as e:
                 listen_log(f"shift usage check: {e}")
+        try:
+            shift_stop_retry()
+        except Exception as e:
+            listen_log(f"shift stop retry: {e}")
         time.sleep(LISTEN_POLL)
 
 

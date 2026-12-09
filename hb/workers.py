@@ -68,7 +68,7 @@ def launch_claude(pane, line):
 BACKGROUND_RE = re.compile(r"· \d+ (?:shells?|monitors?|background (?:commands?|tasks?|shells?))\b(?! commands?)(?:,[^·]*)?\s*(?:·|$)", re.I)
 
 
-BACKGROUND_IDLE = 600     # seconds: a background shell with no new pane output this long no longer keeps a worker "working" (a stray server must not hold `wait` for hours)
+BACKGROUND_IDLE = 600     # seconds: a background shell whose footer is unchanged this long no longer keeps a worker "working" (a stray server must not hold `wait` for hours)
 
 
 def pane_idle(wsess):
@@ -79,9 +79,32 @@ def pane_idle(wsess):
         return 0
 
 
+_FOOTER_SEEN = {}         # worker session -> (footer text, when it last changed); a footer that stays the same for BACKGROUND_IDLE means the shell is stray
+
+
+def footer_unchanged_for(wsess, footer):
+    """Seconds the footer line has read the same (remembered in this process; `wait` polls, so it sees changes). The first look is 0."""
+    now = time.time()
+    old = _FOOTER_SEEN.get(wsess)
+    if not old or old[0] != footer:
+        _FOOTER_SEEN[wsess] = (footer, now)
+        return 0
+    return now - old[1]
+
+
+def pane_working(wsess):
+    """True when the worker's screen shows 'esc to interrupt': Claude is mid-turn although the Stop hook said finished."""
+    return "esc to interrupt" in tmux("capture-pane", "-p", "-t", f"={wsess}:", check=False).stdout
+
+
 def background_running(wsess):
     """True when the footer of the worker's pane says Claude has a background shell or monitor running."""
     return bool(BACKGROUND_RE.search(pane_tail(f"={wsess}:", 1)))
+
+
+def background_stray(wsess):
+    """A background shell counts as stray (not holding `wait`) only when the footer has read the same for BACKGROUND_IDLE."""
+    return footer_unchanged_for(wsess, pane_tail(f"={wsess}:", 1)) >= BACKGROUND_IDLE
 
 
 def worker_state(name):
@@ -97,7 +120,9 @@ def worker_state(name):
     if txt.startswith("waiting finished responding"):
         if rec.get("sent") and rec.get("prompted", 0) < rec["sent"]:
             return "working", "sent feedback not yet taken by Claude (an older Stop is not its answer)", rec
-        if background_running(worker_sess(name)) and pane_idle(worker_sess(name)) < BACKGROUND_IDLE:
+        if pane_working(worker_sess(name)):
+            return "working", "Claude is still working (esc to interrupt on screen)", rec
+        if background_running(worker_sess(name)) and not background_stray(worker_sess(name)):
             return "working", "a background task or monitor is still running", rec        # Claude's Stop fires although it still works through it
         return "finished", "", rec
     if txt.startswith("waiting"):
@@ -231,7 +256,7 @@ def cmd_send(a):
 
 def cmd_close(a):
     """hyperbeam close NAME: end the worker session claude-NAME. Never the user's session NAME. The worktrees the worker added under ~/.cache/hyperbeam-work are removed
-    (with --force: screenshots, .venv) when their branch is merged or gone from the remote, or HEAD is detached, and no commit exists only there; the others are listed."""
+    (with --force: screenshots, .venv) when nothing is uncommitted and no commit exists only there; the others are listed."""
     left = []
     wsess = worker_sess(a.name)
     if not session_exists(wsess):
@@ -274,18 +299,29 @@ def work_worktree_info(path):
     return out
 
 
+def other_worktrees(path):
+    """Linked worktrees of the repo outside WORK_ROOT (the main checkout excluded)."""
+    root, out, first = WORK_ROOT.resolve(), [], True
+    for line in _g(path, "worktree", "list", "--porcelain")[1].splitlines():
+        if line.startswith("worktree "):
+            d = Path(line[9:])
+            if not first and root not in d.resolve().parents:
+                out.append(d)
+            first = False
+    return out
+
+
 def clean_worker_worktrees(path, before):
-    """Remove the worktrees under WORK_ROOT that are not in `before` (the list at `work` time) when it is safe: branch merged into origin's default branch or gone from
-    origin (or detached HEAD), and no commit reachable only from it. `git worktree remove --force`, because they hold screenshots or a .venv. Returns [(dir, why kept)]."""
+    """Remove the worktrees under WORK_ROOT that are not in `before` (the list at `work` time) when it is safe: nothing uncommitted (untracked files count; ignored ones
+    such as .venv do not) and no commit reachable only from it. `git worktree remove --force`, because of those ignored files. Worktrees outside WORK_ROOT (not in
+    `before`) are never touched, only listed. Returns [(dir, why kept)]."""
     _g(path, "fetch", "-q", "--prune", "origin")
-    rc, head, _ = _g(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    main = head if rc == 0 else "origin/main"
-    left = []
+    left = [(str(d), "outside ~/.cache/hyperbeam-work") for d in other_worktrees(path) if str(d) not in before]
     for d, b in work_worktree_info(path):
         if str(d) in before:
             continue
-        if b and _g(path, "merge-base", "--is-ancestor", b, main)[0] != 0 and _g(path, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{b}")[0] == 0:
-            left.append((str(d), f"branch {b} is not merged and still on the remote"))
+        if _g(d, "status", "--porcelain")[1]:
+            left.append((str(d), "has uncommitted changes"))
         elif _g(d, "rev-list", "--count", "HEAD", "--not", "--remotes")[1] != "0":
             left.append((str(d), "has commits that are on no remote branch"))
         else:
@@ -313,6 +349,8 @@ def cmd_status(_):
         if r.get("git") and worker_sess(r["name"]) not in run_set and (Path(r["path"]) / ".git").exists():
             for d, b in work_worktree_info(r["path"]):
                 print(f"stale worktree: {d} ({r['name']}, {b or 'detached'}; no worker running)")
+            for d in other_worktrees(r["path"]):
+                print(f"left in place: {d} ({r['name']}; outside ~/.cache/hyperbeam-work)")
     return 0
 
 
