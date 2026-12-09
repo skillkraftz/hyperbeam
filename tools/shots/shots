@@ -5,9 +5,11 @@
 # ///
 """shots: headless Chromium pictures of a web app at phone and desktop size, DOM layout checks, contact sheets. Runs in the lab (hyperbeam shots calls it).
 
-  shots --spec JSON --out DIR [--zip] [--readme]
+  shots --spec JSON --out DIR [--zip] [--readme] [--full]
 
-JSON: {"project", "base" (the url, or "demo" to start the command), "pages": [{"name", "path", "actions": ["click:SEL", "wait:MS"]}],
+Pictures are viewport-sized (phone 390x844, 360x800, desktop 1280x800); --full takes the whole page. Actions run in the order listed (the same ones as dashbeam's tools/surfaces.py).
+
+JSON: {"project", "base" (the url, or "demo" to start the command), "pages": [{"name", "path", "actions": ["click:SEL", "wait:MS", "js:CODE", "scroll:PX", "mock:file|voice|voicedown", "fakemic", "offline:N", "upload:SEL"]}],
        "phone_widths": [390, 360], "demo": "command with $PORT", "demo_timeout": 60, "readme_images": {"docs/img/x.png": "page name"}, "readme_dir": "."}
 Output in DIR: <page>-<size>.png (size: phone-390, phone-360, desktop), checks.json, checks.md, sheet-phone-390.png, sheet-phone-360.png, sheet-desktop.png (more sheets as -2, -3 when needed), screenshots.zip, readme-compare.png.
 """
@@ -21,8 +23,8 @@ PHONE_UA = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML,
 
 def sizes(widths=PHONE_WIDTHS):
     """{size key: playwright context options}: phone-<width> for every width, then desktop. The key is the `size` of findings and the end of file names."""
-    d = {f"phone-{w}": dict(viewport={"width": w, "height": 824}, device_scale_factor=3, is_mobile=True, has_touch=True, user_agent=PHONE_UA) for w in widths}
-    d["desktop"] = dict(viewport={"width": 1440, "height": 900})
+    d = {f"phone-{w}": dict(viewport={"width": w, "height": 844 if w >= 390 else 800}, device_scale_factor=3, is_mobile=True, has_touch=True, user_agent=PHONE_UA) for w in widths}
+    d["desktop"] = dict(viewport={"width": 1280, "height": 800})
     return d
 
 
@@ -215,18 +217,73 @@ def safe(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "page"
 
 
+MOCKS = {"file": ("**/api/file/*", 200, {"error": "laptop did not answer", "plain": "The laptop did not open it. Is it awake and logged in?"}),
+         "voice": ("**/api/voice*", 200, {"ok": True}), "voicedown": ("**/api/voice*", 503, {"error": "down"})}     # canned answers of dashbeam's endpoints (as in its surfaces.py)
+FAKE_MIC = """() => { navigator.mediaDevices.getUserMedia = async () => ({getTracks: () => []});
+  window.MediaRecorder = class { constructor() { this.mimeType = 'audio/webm'; } static isTypeSupported() { return true; } start() {}
+    stop() { this.ondataavailable && this.ondataavailable({data: new Blob(['abc'])}); setTimeout(() => this.onstop && this.onstop(), 0); } }; }"""
+ACTIONS = ("click", "wait", "js", "scroll", "mock", "fakemic", "offline", "upload")
+UPLOADS = {"n": 0}
+
+
+def check_actions(pages):
+    """Raises ValueError naming the page and the action for an action no one knows, before any browser starts."""
+    for pg in pages:
+        for act in pg.get("actions", []):
+            k, _, arg = act.partition(":")
+            if k not in ACTIONS or (k == "mock" and arg not in MOCKS):
+                raise ValueError(f"page {pg['name']!r}: unknown action {act!r} (click:SEL wait:MS js:CODE scroll:PX mock:{'|'.join(MOCKS)} fakemic offline:N upload:SEL)")
+
+
+def _photos():
+    """Three made-up JPEGs in a new folder each call (the app keeps each picture once)."""
+    import tempfile
+    from PIL import Image
+    UPLOADS["n"] += 1
+    d = Path(tempfile.mkdtemp(prefix="shots-photos-"))
+    out = []
+    for n in (1, 2, 3):
+        f = d / f"photo{n}.jpg"
+        Image.new("RGB", (240, 180), (UPLOADS["n"] * 37 % 256, n * 70, 120)).save(f, "JPEG")
+        out.append(str(f))
+    return out
+
+
 def run_action(page, act):
     kind, _, arg = act.partition(":")
     if kind == "click":
+        if arg.startswith("#tk-tab") and not page.is_visible(arg):      # a ticket's tabs go on a wide screen (both panes show)
+            return
         page.click(arg, timeout=5000)
     elif kind == "wait":
         page.wait_for_timeout(int(arg))
+    elif kind == "js":
+        page.evaluate(arg)
+    elif kind == "scroll":
+        page.evaluate(f"window.scrollTo(0, {int(arg)})")
+    elif kind == "mock":
+        pat, code, body = MOCKS[arg]
+        page.route(pat, lambda r, *_, code=code, body=body: r.fulfill(status=code, content_type="application/json", body=json.dumps(body)))
+        return
+    elif kind == "fakemic":
+        page.evaluate(FAKE_MIC)
+        return
+    elif kind == "offline":
+        page.route("**/api/**", lambda r: r.abort())
+        for _ in range(int(arg)):
+            page.evaluate("refresh()")
+            page.wait_for_timeout(600)
+        return
+    elif kind == "upload":
+        page.locator(arg).locator("xpath=ancestor::*[.//input[@type='file']][1]").locator("input[type=file]").first.set_input_files(_photos())
+        page.wait_for_timeout(1800)
+        return
     else:
-        raise ValueError(f"unknown action {act!r} (click:SELECTOR or wait:MS)")
+        raise ValueError(f"unknown action {act!r}")
     page.wait_for_timeout(300)
 
 
-def shoot(pw, base, pages, out, widths=PHONE_WIDTHS):
+def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False):
     """-> (findings, shots): findings [{page, size, kind, selector, why}], shots {(page, size): Path}."""
     findings, shots = [], {}
     br = pw.chromium.launch()
@@ -253,7 +310,7 @@ def shoot(pw, base, pages, out, widths=PHONE_WIDTHS):
                         findings.append({"page": pg["name"], "size": size, "kind": "action-failed", "selector": act, "why": str(e).splitlines()[0][:160]})
                         break
                 f = out / f"{safe(pg['name'])}-{size}.png"
-                page.screenshot(path=str(f), full_page=True)
+                page.screenshot(path=str(f), full_page=full)
                 shots[(pg["name"], size)] = f
                 for x in page.evaluate(CHECKS_JS, {"phone": kind(size) == "phone", "max": MAX_PER_KIND}):
                     findings.append({"page": pg["name"], "size": size, **x})
@@ -486,6 +543,7 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--zip", action="store_true")
     ap.add_argument("--readme", action="store_true")
+    ap.add_argument("--full", action="store_true", help="whole-page pictures (default: the viewport)")
     ap.add_argument("--widths", help="phone widths, e.g. 360,390 (default: the spec's phone_widths, else 390,360)")
     a = ap.parse_args(argv)
     spec = json.loads(a.spec)
@@ -498,6 +556,10 @@ def main(argv=None):
     fcntl.flock(lock, fcntl.LOCK_EX)
     clear_old(out)
     pages = spec["pages"]
+    try:
+        check_actions(pages)
+    except ValueError as e:
+        sys.exit(f"shots: {e}")
     widths = tuple(int(w) for w in (a.widths.split(",") if a.widths else spec.get("phone_widths") or PHONE_WIDTHS))
     proc = None
     try:
@@ -507,7 +569,7 @@ def main(argv=None):
             base = spec["base"]
         from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
-            findings, shots = shoot(pw, base, pages, out, widths)
+            findings, shots = shoot(pw, base, pages, out, widths, a.full)
     finally:
         if proc:
             stop_demo(proc)

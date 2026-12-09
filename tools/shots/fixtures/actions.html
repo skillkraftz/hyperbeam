@@ -1,0 +1,7 @@
+<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<style>body{margin:0;height:3000px}#s{font-size:20px}</style>
+<p id=s>start</p><button id=b onclick="s.textContent='clicked'">go</button>
+<script>
+window.mocked = null;
+fetch('/api/voice').then(r=>r.json()).then(j=>{window.mocked=j; document.title='mock:'+JSON.stringify(j)}).catch(()=>{});
+</script>

@@ -89,7 +89,7 @@ class Browser(unittest.TestCase):
         from PIL import Image
         self.assertEqual(Image.open(self.shots[("clean", "phone-390")]).width, 390 * 3)
         self.assertEqual(Image.open(self.shots[("clean", "phone-360")]).width, 360 * 3)
-        self.assertEqual(Image.open(self.shots[("clean", "desktop")]).width, 1440)
+        self.assertEqual(Image.open(self.shots[("clean", "desktop")]).width, 1280)
 
     def test_sheets_checks_md_and_zip(self):
         from PIL import Image
@@ -111,6 +111,67 @@ class Browser(unittest.TestCase):
     def test_widths_can_be_one(self):
         self.assertEqual(list(shots.sizes((360,))), ["phone-360", "desktop"])
         self.assertEqual(list(shots.sizes()), ["phone-390", "phone-360", "desktop"])
+
+
+class Actions(unittest.TestCase):
+    """Each manifest action changes the state that is captured; pictures are the viewport unless full."""
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(HERE / "fixtures")))
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}/"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def run_pages(self, pages, full=False):
+        from playwright.sync_api import sync_playwright
+        out = Path(tempfile.mkdtemp())
+        with sync_playwright() as pw:
+            return shots.shoot(pw, self.base, pages, out, (390,), full)
+
+    def px(self, path, y):
+        from PIL import Image
+        return Image.open(path).convert("RGB").getpixel((5, y))
+
+    def test_actions_run_in_order_and_change_the_picture(self):
+        pg = lambda n, acts: {"name": n, "path": "/actions.html", "actions": acts}
+        pages = [pg("plain", []), pg("clicked", ["click:#b"]), pg("js", ["js:document.body.style.background='rgb(255,0,0)'"]),
+                 pg("scrolled", ["js:document.body.style.background='linear-gradient(#fff 0 1000px, rgb(0,0,255) 1000px)'", "scroll:1000"]),
+                 pg("mocked", ["mock:voice", "js:fetch('/api/voice').then(r=>r.json()).then(j=>{document.getElementById('s').textContent=JSON.stringify(j)})", "wait:300"]),
+                 pg("order", ["js:window.x=1", "js:document.getElementById('s').textContent='x'+window.x"])]
+        findings, sh = self.run_pages(pages)
+        self.assertEqual([f for f in findings if f["kind"] in ("action-failed", "page-failed")], [])
+        from PIL import Image, ImageChops
+        def differs(a, b):
+            return ImageChops.difference(Image.open(sh[(a, "phone-390")]).convert("RGB"), Image.open(sh[(b, "phone-390")]).convert("RGB")).getbbox() is not None
+        self.assertTrue(differs("plain", "clicked"))
+        self.assertEqual(self.px(sh[("js", "phone-390")], 2000), (255, 0, 0))
+        self.assertEqual(self.px(sh[("scrolled", "phone-390")], 30), (0, 0, 255))        # scrolled 1000px: the blue part is at the top
+        self.assertEqual(self.px(sh[("plain", "phone-390")], 30), (255, 255, 255))
+        self.assertTrue(differs("plain", "mocked"))
+        self.assertTrue(differs("plain", "order"))
+
+    def test_pictures_are_the_viewport_unless_full(self):
+        from PIL import Image
+        _, sh = self.run_pages([{"name": "p", "path": "/actions.html"}])
+        self.assertEqual(Image.open(sh[("p", "phone-390")]).size, (390 * 3, 844 * 3))
+        self.assertEqual(Image.open(sh[("p", "desktop")]).size, (1280, 800))
+        _, sh = self.run_pages([{"name": "p", "path": "/actions.html"}], full=True)
+        self.assertGreater(Image.open(sh[("p", "phone-390")]).height, 844 * 3)
+
+    def test_unknown_action_names_the_page(self):
+        for bad in ("zoom:3", "mock:nope"):
+            with self.assertRaises(ValueError) as c:
+                shots.check_actions([{"name": "okpage", "path": "/"}, {"name": "badpage", "path": "/", "actions": ["wait:1", bad]}])
+            self.assertIn("badpage", str(c.exception))
+            self.assertIn(bad, str(c.exception))
+        import subprocess, sys
+        r = subprocess.run([sys.executable, str(HERE / "shots"), "--spec", json.dumps({"project": "x", "base": self.base, "pages": [{"name": "badpage", "path": "/", "actions": ["zoom:3"]}]}),
+                            "--out", tempfile.mkdtemp()], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("badpage", r.stderr)
 
 
 class Layout(unittest.TestCase):
