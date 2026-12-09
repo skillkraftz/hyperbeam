@@ -117,16 +117,13 @@ class Pace(unittest.TestCase):
         _, st = self.run_pace(self.five_at(10, 240, t0), ready=False, now=t0)
         self.assertNotIn("spare_info", st)
 
-    def test_night_window_is_quiet(self):
-        n = time.mktime((2026, 12, 8, 3, 30, 0, 0, 0, -1))            # inside shift_night (02:00-06:00)
+    def test_night_window_is_not_quiet(self):
+        n = time.mktime((2026, 12, 8, 3, 30, 0, 0, 0, -1))            # inside shift_night (02:00-06:00): nudged all the same
         d = {"at": n - 60, "five_hour": {"used_percentage": 5, "resets_at": n + 100 * 60}, "seven_day": {"used_percentage": 40, "resets_at": n + 100 * H}}
         r, st = self.run_pace(d, now=n)
-        self.assertEqual((r, self.pasted), ([], []))
-        self.assertTrue(any("night window" in o for o in self.out))
-        n2 = time.mktime((2026, 12, 8, 6, 0, 0, 0, 0, -1))            # window end is exclusive
-        d = {"at": n2 - 60, "five_hour": {"used_percentage": 5, "resets_at": n2 + 100 * 60}, "seven_day": {"used_percentage": 40, "resets_at": n2 + 100 * H}}
-        self.run_pace(d, st, now=n2)
         self.assertEqual(len(self.pasted), 1)
+        self.run_pace(d | {"at": n + 10 * 60 - 60}, st, now=n + 10 * 60)   # the repeat rule still holds at night
+        self.assertEqual(self.pasted, [])
 
     def test_unaudited(self):
         with tempfile.TemporaryDirectory() as d:

@@ -143,9 +143,6 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
     if state is None and not dry and rl:
         pace_save(st)
     stale, five, week, msgs = pace_decide(rl, now, st)
-    if msgs and in_window("night", time.localtime(now)):      # the config's night window (shift_night): no nudges
-        out("pace: night window, not nudging")
-        msgs = []
     if stale:
         out("pace: no fresh usage data (rate-limits.json missing or older than 2 h): nothing to do")
         if not dry and rl and st.get("stale") != rl.get("at"):
