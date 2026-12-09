@@ -98,6 +98,39 @@ def _record_commit(name, path):
         pass
 
 
+def pull_ff(name, path, say, timeout=120):
+    """`git pull --ff-only`. If it fails only because untracked files would be overwritten by the incoming commits, move those files to
+    <project data>/aside/YYYYMMDD-HHMMSS/<path> (never delete), say which, and retry once. Anything else fails as before. -> CompletedProcess."""
+    cmd = ["git", "-C", str(path), "pull", "-q", "--ff-only"]
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5")
+    pull = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    marker = "untracked working tree files would be overwritten"
+    if pull.returncode == 0 or marker not in pull.stderr:
+        return pull
+    files, on = [], False
+    for line in pull.stderr.splitlines():
+        if marker in line:
+            on = True
+        elif on and line.startswith(("\t", " ")) and line.strip():
+            files.append(line.strip())
+        elif on:
+            break
+    root = Path(path).resolve()
+    dest = project_dir(name, path) / "aside" / time.strftime("%Y%m%d-%H%M%S")
+    moved = []
+    for f in files:
+        src = (root / f).resolve()
+        if root not in src.parents or not src.is_file() or git_out(path, "ls-files", "--", f):
+            return pull                                    # not what we expect: stop with git's own message
+        (dest / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dest / f))
+        moved.append(f)
+    if not moved:
+        return pull
+    say(f"moved {len(moved)} untracked file{'s' * (len(moved) != 1)} the pull brings aside to {dest}: {', '.join(moved)}")
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+
+
 def verb_update(name, path, say, since=None):
     """Pull the project's default branch and bring it up to date: refuse on uncommitted tracked changes; fetch; check out the default branch;
     `pull --ff-only`; changes are measured from the commit hyperbeam last updated/installed (recorded per project), else `since` (the commit before
@@ -121,8 +154,7 @@ def verb_update(name, path, say, since=None):
         if co.returncode:
             say(f"could not check out {base}: {co.stderr.strip()[:120]}")
             return 1
-    pull = subprocess.run(["git", "-C", str(path), "pull", "-q", "--ff-only"], capture_output=True, text=True, timeout=120,
-                          env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5"))
+    pull = pull_ff(name, path, say)
     if pull.returncode:
         say(f"pull failed: {pull.stderr.strip()[:160]}")
         return 1

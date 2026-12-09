@@ -184,8 +184,7 @@ def merge_pr(name, path, pr, say=print):
     if co.returncode:
         msgs.append(f"could not check out {base}: {co.stderr.strip()[:120]}")
         return True, False, msgs
-    pull = subprocess.run(["git", "-C", str(path), "pull", "-q", "--ff-only"], capture_output=True, text=True, timeout=60,
-                          env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5"))
+    pull = pull_ff(name, path, msgs.append, timeout=60)
     msgs.append(f"local: on {base}" + ("" if pull.returncode == 0 else f", pull failed: {pull.stderr.strip()[:120]}"))
     if pr.get("branch") and pr["branch"] != base:
         subprocess.run(["git", "-C", str(path), "branch", "-d", pr["branch"]], capture_output=True)

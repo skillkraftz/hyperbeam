@@ -20,7 +20,7 @@ can break something live.
   Claude working or waiting, PR open) and `»` on a project with a worker. The phone attaches to the same sessions over SSH (Tailscale).
 - **The lab.** All agent testing runs as a separate user (`hyperbeam lab run --why TEXT -- COMMAND`; the reason is logged, options go before the command), so tests and test servers can't touch your live sessions. Each checkout and each git worktree has its own copy there.
 - **Search over everything said and done:** `hyperbeam tool recall search QUERY` looks through Claude Code transcripts, claude.ai exports, dictation notes and the manager's notes (see below).
-- **The same verbs everywhere:** `install`, `update`, `test`, `version`, `help`, `restart`, for every project, plus **Merge** (merges a project's open PRs oldest first, then updates it).
+- **The same verbs everywhere:** `install`, `update`, `test`, `version`, `help`, `restart`, for every project, plus **Merge** (merges a project's open PRs oldest first, then updates it). An update never stops on an untracked file the pull brings (e.g. `uv.lock`): it is moved to the project data `aside/` folder and the pull retried.
 - **One set of rules** (RULES.md) every project follows, and memory in the repo (CLAUDE.md, `docs/decisions/`).
 
 ## The project loop
