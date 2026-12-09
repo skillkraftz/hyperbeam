@@ -72,7 +72,7 @@ def restart_services(name, say):
             target = f"={sess}:={svc['name']}"
             tmux("send-keys", "-t", target, "C-c", check=False)
             time.sleep(0.8)
-            send_line(target, f'{svc["cmd"]}; echo "[hyperbeam] exited: $?"')
+            send_line(target, service_line(man, name, svc))
             n += 1
     if n:
         say(f"restarted {n} service window{'s' * (n != 1)}")
