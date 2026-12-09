@@ -3,6 +3,7 @@
 # install/update/restart come from daybeam's Makefile (they reinstall and restart the service).
 path = "~/projects/daybeam"
 port = 3110
+share_port = 8443
 
 [commands]
 test = "uv run pytest -q"

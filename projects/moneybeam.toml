@@ -3,6 +3,7 @@
 # no [[service]] here (a second copy would fight over the port). Never restart it from here.
 path = "~/projects/moneybeam"
 port = 3120
+share_port = 8441
 
 [commands]
 test = "uv run --group dev pytest -n auto"

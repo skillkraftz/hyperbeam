@@ -3,6 +3,7 @@
 # the same way dashbeam, moneybeam, daybeam and dotwork are shared). dashbeam's LINKS table needs "jambeam": TAILNET + ":8450" for the tap-to-open link.
 path = "~/projects/jambeam"
 port = 3150
+share_port = 8450
 
 [[service]]
 name = "run"
