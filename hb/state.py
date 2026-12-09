@@ -9,10 +9,18 @@ def owner_of(url):
     return "mine" if m.group(1).lower() in ACCOUNTS else "other"
 
 
+def is_linked_worktree(gitfile):
+    """True for the `.git` file of a linked worktree ("gitdir: .../.git/worktrees/NAME"); a submodule's points into .git/modules and stays a repo."""
+    try:
+        return "/worktrees/" in gitfile.read_text().replace("\\", "/")
+    except OSError:
+        return False
+
+
 def scan():
     repos = []
     for dp, dns, fns in os.walk(ROOT):
-        if ".git" in dns or ".git" in fns:
+        if ".git" in dns or (".git" in fns and not is_linked_worktree(Path(dp) / ".git")):
             repos.append(Path(dp))
         dns[:] = sorted(d for d in dns if d not in SKIP)
     rows = []

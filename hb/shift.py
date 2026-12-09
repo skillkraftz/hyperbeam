@@ -253,12 +253,30 @@ def shift_stop(name=None, why="", dry_run=False, say=print, wait=SHIFT_WAIT):
     if not rec or rec["shift"] != name:
         say(f"shift: no {name} shift running")
         return 0
-    rec.update(stopped=time.time(), stop_why=why or "asked")
+    rec.update(stopped=time.time(), stop_why=why or "asked", stop_pasted=None)
     shift_record_save(rec)
     manager_state_write()
     pane = shift_paste(msg, wait, say)
-    say(f"shift: {name} shift stopped ({rec['stop_why']})" + (f", pasted into {pane}" if pane else ", but the stop message was not pasted (manager busy)"))
+    if pane:
+        rec["stop_pasted"] = time.time()
+        shift_record_save(rec)
+    line = f"shift: {name} shift stopped ({rec['stop_why']})" + (f", pasted into {pane}" if pane else ", but the stop message was not pasted (manager busy); listen retries it")
+    say(line)
+    listen_log(line)
     return 0
+
+
+def shift_stop_retry(say=lambda *_: None):
+    """Called by listen: a stopped shift whose stop message never landed (stop_pasted is null, and the stop command's own waiting is over) gets one more paste try (no waiting). -> True if one was pasted."""
+    for _, rec in shift_records():
+        if rec.get("stopped") and "stop_pasted" in rec and not rec["stop_pasted"] and time.time() - rec["stopped"] > SHIFT_WAIT:
+            pane = shift_paste(shift_message(rec["shift"], "stop", rec.get("stop_why") or ""), 0, say)
+            if pane:
+                rec["stop_pasted"] = time.time()
+                shift_record_save(rec)
+                listen_log(f"shift: the {rec['shift']} stop message pasted on retry into {pane}")
+                return True
+    return False
 
 
 def usage_over(limit=None):

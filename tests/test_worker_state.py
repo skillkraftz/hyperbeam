@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,6 +27,10 @@ class WorkerState(unittest.TestCase):
         hb.pane_idle = lambda s: 0
         self.pane = "$ \n"
         hb.pane_tail = lambda target, n=50: self.pane
+        self.screen = ""
+        self.addCleanup(setattr, hb, "tmux", hb.tmux)
+        hb.tmux = lambda *a, **k: types.SimpleNamespace(stdout=self.screen, returncode=0)
+        hb._FOOTER_SEEN.clear()
         self.wd = hb.worker_dir("proj")
         self.rec = {"time": time.time() - 100, "reported": time.time() - 50}
         self.set("waiting finished responding\n")
@@ -57,11 +62,27 @@ class WorkerState(unittest.TestCase):
         self.pane = "all done, 3 files changed\n"
         self.assertEqual(self.state(), "finished")
 
-    def test_background_task_with_no_output_for_10_minutes_counts_as_finished(self):
+    def test_esc_to_interrupt_on_screen_means_working_although_stop_fired(self):
+        self.screen = "● thinking\n  ⏵⏵ bypass permissions on · esc to interrupt\n"
+        self.assertEqual(self.state(), "working")
+        self.screen = "all done\n  ⏵⏵ bypass permissions on\n"
+        self.assertEqual(self.state(), "finished")
+
+    def test_background_shell_idle_limit_needs_an_unchanged_footer(self):
         self.pane = "answer\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n"
-        for idle, want in ((5, "working"), (hb.BACKGROUND_IDLE - 1, "working"), (hb.BACKGROUND_IDLE + 1, "finished")):
-            hb.pane_idle = lambda s, idle=idle: idle
-            self.assertEqual(self.state(), want, idle)
+        hb.pane_idle = lambda s: 99999                       # silence alone is not enough: the shell may be building quietly
+        now = [1000.0]
+        with mock.patch.object(hb.time, "time", lambda: now[0]):
+            self.assertEqual(self.state(), "working")        # first look at this footer
+            now[0] += hb.BACKGROUND_IDLE - 1
+            self.assertEqual(self.state(), "working")
+            self.pane = "answer\n  ⏵⏵ bypass permissions on · 2 shells · ↓ to manage\n"     # the footer changed: counting restarts
+            now[0] += 5
+            self.assertEqual(self.state(), "working")
+            now[0] += hb.BACKGROUND_IDLE - 1
+            self.assertEqual(self.state(), "working")
+            now[0] += 2
+            self.assertEqual(self.state(), "finished")       # unchanged for 10 minutes: stray
 
     def test_pane_idle_reads_tmux_window_activity(self):
         class R: stdout = "1000\n"

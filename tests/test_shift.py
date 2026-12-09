@@ -127,6 +127,30 @@ class Shift(unittest.TestCase):
         self.assertIsNone(hb.shift_running())
         self.assertIn("not started", out[-1])
 
+    def test_stop_that_did_not_land_is_recorded_and_retried(self):
+        with mock.patch.object(hb, "shift_paste", return_value="%1"):
+            hb.shift_start("night", now_=True, say=lambda *_: None)
+        with mock.patch.object(hb, "shift_paste", return_value=None):
+            hb.shift_stop("night", why="usage 85%", say=lambda *_: None)
+        rec = hb.shift_records()[-1][1]
+        self.assertIn("stop_pasted", rec)
+        self.assertIsNone(rec["stop_pasted"])
+        self.assertIn("not pasted", (self.d / "data" / "listen.log").read_text())
+        with mock.patch.object(hb, "shift_paste", return_value=None) as p:
+            self.assertFalse(hb.shift_stop_retry())            # the stop command may still be waiting itself
+            self.assertEqual(p.call_count, 0)
+        rec["stopped"] -= hb.SHIFT_WAIT + 5
+        hb.shift_record_save(rec)
+        with mock.patch.object(hb, "shift_paste", return_value=None):
+            self.assertFalse(hb.shift_stop_retry())
+        with mock.patch.object(hb, "shift_paste", return_value="%1") as p:
+            self.assertTrue(hb.shift_stop_retry())
+            self.assertIn("night shift over", p.call_args[0][0].lower())
+        self.assertTrue(hb.shift_records()[-1][1]["stop_pasted"])
+        with mock.patch.object(hb, "shift_paste", return_value="%1") as p:
+            self.assertFalse(hb.shift_stop_retry())            # landed: done
+            self.assertEqual(p.call_count, 0)
+
     def test_usage_stop(self):
         spawned = []
         with mock.patch.object(hb, "shift_paste", return_value="%1"):

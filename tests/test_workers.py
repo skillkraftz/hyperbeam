@@ -529,7 +529,10 @@ class Tidy(unittest.TestCase):
         wt, det = self.work / "done-before", self.work / "fix" / "pics"
         self.repo.git("worktree", "add", "-q", str(wt), "done")
         self.repo.git("worktree", "add", "-q", "--detach", str(det), "main")
-        (wt / "shot.png").write_text("png\n")                # untracked: plain `worktree remove` refuses
+        (wt / ".gitignore").write_text(".venv/\n")          # ignored files (a .venv): plain `worktree remove` refuses, close removes it anyway
+        self.repo.git("-C", str(wt), "add", ".gitignore")
+        self.repo.git("-C", str(wt), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ignore")
+        self.repo.git("-C", str(wt), "push", "-q", "origin", "done")
         (wt / ".venv").mkdir()
         (wt / ".venv" / "x").write_text("x\n")
         out = self.close()
@@ -540,6 +543,19 @@ class Tidy(unittest.TestCase):
         self.assertNotIn("left in place", out)
         self.assertIn("pr1", self.refs())                    # close does not touch branches
         self.assertIn("done", self.refs())
+
+    def test_close_refuses_a_dirty_worktree_and_removes_a_clean_pushed_unmerged_one(self):
+        self.setup_known()
+        self.started()
+        dirty, pushed = self.work / "dirty", self.work / "open"
+        self.repo.git("branch", "dirty-b", "main")
+        self.repo.git("worktree", "add", "-q", str(dirty), "dirty-b")
+        (dirty / "shot.png").write_text("png\n")             # untracked
+        self.repo.git("worktree", "add", "-q", str(pushed), "open")          # not merged, on the remote, clean: nothing is lost
+        out = self.close()
+        self.assertTrue(dirty.exists())
+        self.assertIn("uncommitted changes", out)
+        self.assertFalse(pushed.exists())
 
     def test_close_removes_a_worktree_whose_remote_branch_is_gone(self):
         self.setup_known()
@@ -553,20 +569,17 @@ class Tidy(unittest.TestCase):
         self.close()
         self.assertFalse(wt.exists())
 
-    def test_close_keeps_open_pr_and_unpushed_worktrees_and_says_why(self):
+    def test_close_keeps_unpushed_worktrees_and_says_why(self):
         self.setup_known()
         self.started()
-        pushed, local = self.work / "open", self.work / "unpushed"
-        self.repo.git("worktree", "add", "-q", str(pushed), "open")             # not merged, still on the remote (the PR is open)
+        local = self.work / "unpushed"
         self.repo.git("checkout", "-q", "-b", "unpushed", "main")
         self.repo.write("u.txt", "u\n")
         self.repo.commit("only here")
         self.repo.git("checkout", "-q", "main")
         self.repo.git("worktree", "add", "-q", str(local), "unpushed")
         out = self.close()
-        self.assertTrue(pushed.exists())
         self.assertTrue(local.exists())
-        self.assertIn("not merged and still on the remote", out)
         self.assertIn("commits that are on no remote branch", out)
 
     def test_close_never_touches_a_worktree_outside_the_work_root(self):
@@ -574,9 +587,22 @@ class Tidy(unittest.TestCase):
         self.started()
         outside = Path(tempfile.mkdtemp()) / "elsewhere"
         self.repo.git("worktree", "add", "-q", "--detach", str(outside), "main")
-        self.close()
+        out = self.close()
         self.assertTrue(outside.exists())
         self.assertTrue(self.repo.r.exists())
+        self.assertIn(f"left in place: {outside}", out)
+        with mock.patch.object(hb, "scan", lambda: [dict(name="r", path=str(self.repo.r), git=True, remote="x")]), mock.patch.object(hb, "running_sessions", lambda: set()), \
+                redirect_stdout(io.StringIO()) as o2:
+            hb.cmd_status(None)
+        self.assertIn(f"left in place: {outside}", o2.getvalue())
+
+    def test_scan_skips_a_linked_worktree_inside_a_project(self):
+        wt = self.repo.r / "nested-wt"
+        self.repo.git("worktree", "add", "-q", "--detach", str(wt), "main")
+        with mock.patch.object(hb, "ROOT", self.repo.r.parent):
+            paths = [r["path"] for r in hb.scan() if r["git"]]
+        self.assertIn(self.repo.r, paths)
+        self.assertNotIn(wt, paths)
 
     def test_status_lists_stale_worktrees_only_without_a_worker(self):
         wt = self.work / "stale"
