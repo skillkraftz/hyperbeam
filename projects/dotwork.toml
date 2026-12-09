@@ -4,6 +4,7 @@
 # gives 403 on the MagicDNS name; the env below makes it work.
 path = "~/projects/dotwork"
 port = 3103
+share_port = 8442
 
 [env]
 __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS = ".ts.net"

@@ -2,6 +2,7 @@
 # (systemd starts it, not hyperbeam). install/update/restart come from the Makefile.
 path = "~/projects/dashbeam"
 port = 3140
+share_port = 8440
 
 # `hyperbeam shots dashbeam --demo`: every surface on made-up data (`uv run dashbeam demo`); the pages are dashbeam tools/surfaces.py --toml. Live shots work for pages that need no demo data.
 [shots]

@@ -137,6 +137,8 @@ actions = ["click:#addBill", "wait:500"] # optional, before the picture: click:S
 ```toml
 path = "~/projects/plantlab"
 port = 3101
+share_port = 8444          # optional: the tailnet HTTPS port of its phone page (`tailscale serve --bg --https=8444 http://127.0.0.1:3101`); dashbeam's Projects tab reads it, starts the project on tap and adds the share if missing. Unique across manifests; `hyperbeam new --web/--py-web` picks the next free one from 8444
+url = "https://host.ts.net:10000"   # optional, instead of share_port: the phone link when it is not a share_port
 
 [[service]]                # ordered; each waits for the previous one to be ready
 name = "db"                # tmux window name

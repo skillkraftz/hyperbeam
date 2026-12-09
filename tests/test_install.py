@@ -228,7 +228,7 @@ class NewManifest(unittest.TestCase):
         os.environ.update(XDG_DATA_HOME=str(home / "data"), XDG_CONFIG_HOME=str(home / "cfg"), HB_CONFIG=str(home / "config.toml"), HB_MANIFESTS=str(home / "man"))
         (home / "projects").mkdir()
         (home / "man").mkdir()
-        (home / "man/other.toml").write_text('path = "~/projects/other"\nport = 3100\n')
+        (home / "man/other.toml").write_text('path = "~/projects/other"\nport = 3100\nshare_port = 8444\n')
         hb.ROOT, hb.MANIFESTS, hb.DATA_DIR, hb.port_open = home / "projects", home / "man", home / "data", lambda p: False
         gh = []
         hb.new_github = lambda *a: gh.append(a)
@@ -245,6 +245,8 @@ class NewManifest(unittest.TestCase):
     def test_py_web_gets_port_service_and_verbs(self):
         proj, man, _ = self.new(py_web=True)
         self.assertEqual(man["port"], 3101)                                   # 3100 is taken by another manifest
+        self.assertEqual(man["share_port"], 8445)                             # 8444 is taken by another manifest
+        self.assertIn("--https=8445 http://127.0.0.1:3101", (proj / "README.md").read_text())
         self.assertEqual(man["service"], [{"name": "dev", "cmd": "uv run demo run --http-port $HB_PORT"}])
         self.assertEqual(sorted(man["commands"]), ["help", "test", "version"])
         self.assertIn("serve(a.http_port)", (proj / "src/demo/cli.py").read_text())
@@ -252,9 +254,9 @@ class NewManifest(unittest.TestCase):
 
     def test_web_gets_port_and_service_cli_gets_none(self):
         _, man, _ = self.new(web=True)
-        self.assertEqual((man["port"], man["service"][0]["cmd"]), (3101, "npm run dev"))
+        self.assertEqual((man["port"], man["service"][0]["cmd"], man["share_port"]), (3101, "npm run dev", 8445))
         _, man, _ = self.new(cli=True)
-        self.assertEqual((man.get("port"), man.get("service")), (None, None))
+        self.assertEqual((man.get("port"), man.get("service"), man.get("share_port")), (None, None, None))
         self.assertIn("test", man["commands"])
 
     def test_github_flag_is_passed_on(self):

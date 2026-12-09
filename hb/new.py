@@ -11,6 +11,15 @@ def free_port():
     return port
 
 
+def free_share_port():
+    """The next tailnet HTTPS port from 8444 up that no manifest has as share_port."""
+    used = {m.get("share_port") for m in load_manifests().values() if m.get("share_port")}
+    port = 8444
+    while port in used:
+        port += 1
+    return port
+
+
 PYWEB_ARGS = '    r = sub.add_parser("run", help="serve the page on 127.0.0.1 (hyperbeam starts this as the service)")\n    r.add_argument("--http-port", type=int, default=PORT)\n'
 PYWEB_RUN = '    elif a.cmd == "run":\n        from .web import serve\n        serve(a.http_port)\n'
 PYWEB_WEB = ('"""The page and /version (stdlib http.server). Binds 127.0.0.1; share it with the phone through `tailscale serve`."""\nimport json\nfrom http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n\n'
@@ -23,16 +32,16 @@ PYWEB_TEST = ('import json, threading, urllib.request\nfrom http.server import T
               '    body = urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/version").read()\n    httpd.shutdown()\n    assert json.loads(body)["version"] == __version__\n')
 
 
-def new_manifest(name, kind, path, port):
+def new_manifest(name, kind, path, port, share_port=None):
     """The whole manifest of a new project: web kinds get the port, the service and the verbs, so dashbeam lists them and Open starts them."""
     man = f'path = "{path}"\n'
     verbs = f'\n[commands]\ntest = "uv run pytest -q"\nversion = "uv run {name} version"\nhelp = "uv run {name} help"\n'
     if kind == "cli":
         return man + verbs
-    man += f'port = {port}\n\n[[service]]\nname = "dev"\n'
+    man += f'port = {port}\nshare_port = {share_port}     # tailnet HTTPS port of the phone page; dashbeam adds the tailscale serve share on first tap\n\n[[service]]\nname = "dev"\n'
     if kind == "web":
         return man + 'cmd = "npm run dev"     # server.js reads $PORT\n'
-    return man + f'cmd = "uv run {name} run --http-port $HB_PORT"     # binds 127.0.0.1; for the phone: tailscale serve --bg --https={port + 5300} http://127.0.0.1:{port}\n' + verbs
+    return man + f'cmd = "uv run {name} run --http-port $HB_PORT"     # binds 127.0.0.1; the phone link is share_port, shared by dashbeam\n' + verbs
 
 
 def new_github(name, path, visibility, run=subprocess.run):
@@ -54,7 +63,7 @@ def new_github(name, path, visibility, run=subprocess.run):
     return p.returncode == 0
 
 
-def new_files(name, kind, about, port):
+def new_files(name, kind, about, port, share_port=None):
     pkg = re.sub(r"[^A-Za-z0-9]", "_", name).lower()
     today = time.strftime("%Y-%m-%d")
     f = {".gitignore": GITIGNORE}
@@ -65,6 +74,7 @@ def new_files(name, kind, about, port):
                       f"- `hyperbeam {name} install` ({cmds[0]}), `hyperbeam {name} update`, `hyperbeam {name} version`, `hyperbeam {name} help`, `hyperbeam {name} test` (runs in the lab).\n"
                       + (f"- `{name} help` lists what it can do (after `hyperbeam {name} install`).\n" if py else f"- `npm run dev` serves it on port {port}; `/version` answers its version.\n")
                       + (f"- `uv run {name} run --http-port {port}` serves the page on 127.0.0.1 (hyperbeam starts it as the project's service); `/version` answers its version.\n" if kind == "pyweb" else "")
+                      + (f"- Phone: dashbeam's Projects tab links to https://<this machine>.ts.net:{share_port}; on the first tap dashbeam runs `tailscale serve --bg --https={share_port} http://127.0.0.1:{port}` (the manifest's `share_port`).\n" if share_port else "")
                       + "\n## Status\nPrototype. Decisions are in docs/decisions/ (docs/DECISIONS.md is the index).\n")
     f["CLAUDE.md"] = (f"# {name}\n\n@.hyperbeam/RULES.md\n\n{about}\n\n## How it works now\n- Setup: `hyperbeam {name} install`. Run: {cmds[1]}. Test: `hyperbeam {name} test` (in the lab).\n"
                       f"- Version, update and help are built in from the first commit: `hyperbeam {name} version|update|help`"
@@ -112,7 +122,8 @@ def cmd_new(a):
     kind = "web" if a.web else "pyweb" if getattr(a, "py_web", False) else "cli"
     about = a.about or "(one line: what it is)"
     port = free_port() if kind != "cli" else None
-    for rel, text in new_files(name, kind, about, port).items():
+    share_port = free_share_port() if kind != "cli" else None
+    for rel, text in new_files(name, kind, about, port, share_port).items():
         f = path / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text)
@@ -123,10 +134,10 @@ def cmd_new(a):
     subprocess.run(["git", "-c", "user.name=" + (git_out(path, "config", "user.name") or "hyperbeam"), "-c", "user.email=" + (git_out(path, "config", "user.email") or "noreply@hyperbeam.invalid"),
                     "commit", "-q", "-m", f"Initial commit (hyperbeam new --{kind}): version, help, update and install built in"], cwd=path, check=True, capture_output=True)
     MANIFESTS.mkdir(parents=True, exist_ok=True)
-    (MANIFESTS / f"{name}.toml").write_text(new_manifest(name, kind, home_rel(path), port))
+    (MANIFESTS / f"{name}.toml").write_text(new_manifest(name, kind, home_rel(path), port, share_port))
     print(f"created {home_rel(path)} ({kind}): README, CLAUDE.md, docs/decisions/, manifest, a first commit; `hyperbeam {name} version|help|update|install|test` all work")
     if port:
-        print(f"port {port}: dashbeam lists it under Projects as soon as it runs; phone link: `tailscale serve --bg --https={port + 5300} http://127.0.0.1:{port}` (plus a LINKS entry in dashbeam)")
+        print(f"port {port}: dashbeam lists it under Projects as soon as it runs; phone link: share_port {share_port} (dashbeam adds `tailscale serve --bg --https={share_port} http://127.0.0.1:{port}` on first tap)")
     new_github(name, path, getattr(a, "github", None))
     if MANIFESTS == HERE / "projects" and (HERE / ".git").exists():      # manifests are committed straight to hyperbeam's main
         subprocess.run(["git", "-C", str(HERE), "add", str(MANIFESTS / f"{name}.toml")], capture_output=True)
