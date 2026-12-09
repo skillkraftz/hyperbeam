@@ -402,8 +402,15 @@ def cmd_open(args):
     if row is None and man is None and sess != MENU:
         sys.exit(f"hyperbeam: no project called {args.name} (try `hyperbeam scan`)")
     path = known_path(args.name) if (man or row) else HERE
+    existed = session_exists(sess)
     open_project(args.name, path, man, ask_tty, print)
     touch_opened(args.name)
+    if existed and man and sess != MENU:        # an existing session may lack service windows (made before the manifest had them): same code as `start`
+        problems = ensure_services(args.name, man)
+        if problems:
+            print(f"hyperbeam: {args.name}: " + "; ".join(problems)[:300])
+            if args.detach:
+                sys.exit(1)
     if not args.detach:
         sys.exit(attach_here(sess))
 
@@ -413,6 +420,14 @@ def cmd_stop(args):
     sess = sanitize(args.name)
     if man is None and not session_exists(sess):
         sys.exit(f"hyperbeam: {args.name} has no manifest and is not running")
+    if args.services:
+        if man is None or not session_exists(sess):
+            sys.exit(f"hyperbeam: {args.name}: no manifest or no running session: no services to stop")
+        problems = stop_services(args.name, man)
+        if problems:
+            sys.exit(f"hyperbeam stop --services: {args.name}: " + "; ".join(problems)[:300])
+        print(f"{args.name}: services stopped (session and Claude kept)")
+        return 0
     if not args.force:
         r = check_project(args.name)
         if r and not wrapup_clean(r):
@@ -443,3 +458,158 @@ def cmd_warn(args):
         print(f"\033[33mhyperbeam: warning: {w}\033[0m")
 
 
+
+
+# ---------- service control: start / stop --services / restart, and `status --json` (dashbeam's Projects tab calls these) ----------
+SHELLS = {"bash", "sh", "zsh", "fish", "dash"}
+
+
+def service_window_up(sess, svc, port):
+    """True when a service answers: its ready port is open; without a port, its window is there and has not printed the exit marker."""
+    rp = svc.get("ready_port", port if "ready_delay" not in svc else None)
+    if isinstance(rp, int) and not isinstance(rp, bool):
+        return port_open(rp)
+    wins = tmux("list-windows", "-t", f"={sess}", "-F", "#{window_name}", check=False).stdout.split()
+    if svc["name"] not in wins:
+        return False
+    return not re.search(r"\[hyperbeam\] exited: \d+", tmux("capture-pane", "-p", "-t", f"={sess}:={svc['name']}", check=False).stdout)
+
+
+def ensure_services(name, man, say=print):
+    """Make the session exist and every manifest service run: a missing session is started (open_project); in an existing one, each service in manifest order
+    gets its window made when missing, its command typed when the window is idle or has exited, then wait_ready. Idempotent: a service that answers is left alone.
+    -> list of problem sentences (empty = all answer)."""
+    sess = sanitize(name)
+    man = man or {}
+    path = manifest_path(man) if man.get("path") else known_path(name)
+    if not session_exists(sess):
+        open_project(name, path, man or None, ask_tty, say)
+        return [f"service {n} {st} ({d})" for n, st, d in service_states(sess, man, {}) if st in ("down", "exited")]
+    envs = {}
+    problems = []
+    for svc in man.get("service", []):
+        win = svc["name"]
+        if service_window_up(sess, svc, man.get("port")):
+            continue
+        target = f"={sess}:={win}"
+        wins = tmux("list-windows", "-t", f"={sess}", "-F", "#{window_name}", check=False).stdout.split()
+        if win not in wins:
+            if not envs:
+                envs = project_envargs(name, man, path)      # a window made later in a session inherits the session's environment; this only refreshes the shims/links
+            tmux("new-window", "-d", "-t", f"={sess}:", "-n", win, "-c", str(path))
+            idle = True
+        else:
+            pane = tmux("capture-pane", "-p", "-t", target, check=False).stdout
+            cur = tmux("display-message", "-p", "-t", target, "#{pane_current_command}", check=False).stdout.strip()
+            idle = bool(re.search(r"\[hyperbeam\] exited: \d+", pane)) or cur in SHELLS
+        if idle:
+            send_line(target, f'{svc["cmd"]}; echo "[hyperbeam] exited: $?"')
+            say(f"{name}: started {win}, waiting...")
+        result = wait_ready(sess, win, svc, man.get("port"))
+        say(f"{name}: {win}: {result}")
+        if result.startswith("WARNING"):
+            problems.append(f"service {win}: {result}")
+    return problems
+
+
+def stop_services(name, man, say=print):
+    """Stop only the manifest's services (reverse order): its `stop` command if any, Ctrl-C in its window, wait for the port to close, then the window is
+    killed. The session, Claude and the shell stay. -> list of problem sentences."""
+    sess = sanitize(name)
+    man = man or {}
+    if not session_exists(sess):
+        return []
+    path = manifest_path(man) if man.get("path") else None
+    env = dict(os.environ, **session_env(man, name))
+    problems = []
+    for svc in reversed(man.get("service", [])):
+        win = svc["name"]
+        if "stop" in svc:
+            r = subprocess.run(svc["stop"], shell=True, cwd=path, env=env, capture_output=True, text=True, timeout=120)
+            if r.returncode:
+                problems.append(f"stop {win} exited {r.returncode}")
+        wins = tmux("list-windows", "-t", f"={sess}", "-F", "#{window_name}", check=False).stdout.split()
+        if win in wins:
+            tmux("send-keys", "-t", f"={sess}:={win}", "C-c", check=False)
+        rp = svc.get("ready_port", man.get("port") if "ready_delay" not in svc else None)
+        if isinstance(rp, int) and not isinstance(rp, bool):
+            deadline = time.time() + 8
+            while time.time() < deadline and port_open(rp):
+                time.sleep(0.3)
+            if port_open(rp):
+                problems.append(f"service {win}: port {rp} still open")
+        if win in wins:
+            tmux("kill-window", "-t", f"={sess}:={win}", check=False)
+        say(f"{name}: stopped {win}")
+    return problems
+
+
+def cmd_start(a):
+    man = load_manifests().get(a.name)
+    if man is None and not session_exists(sanitize(a.name)) and not any(r["name"] == a.name for r in scan()):
+        sys.exit(f"hyperbeam start: no project called {a.name}")
+    try:
+        problems = ensure_services(a.name, man)
+    except RuntimeError as e:
+        sys.exit(f"hyperbeam start: {e}")
+    if problems:
+        sys.exit(f"hyperbeam start: {a.name}: " + "; ".join(problems)[:300])
+    print(f"{a.name}: session and services running")
+    return 0
+
+
+def cmd_restart(a):
+    man = load_manifests().get(a.name)
+    if man is None:
+        sys.exit(f"hyperbeam restart: {a.name} has no manifest")
+    problems = stop_services(a.name, man) + ensure_services(a.name, man)
+    if problems:
+        sys.exit(f"hyperbeam restart: {a.name}: " + "; ".join(problems)[:300])
+    print(f"{a.name}: services restarted")
+    return 0
+
+
+def project_json(name, man, path, run_set, host):
+    """One project of `status --json`. No network: the PR count is what the sidebar's cache holds; git is read locally."""
+    man = man or {}
+    sess = sanitize(name)
+    running = sess in run_set
+    port, share = man.get("port"), man.get("share_port")
+    services = []
+    if running:
+        for n, st, d in service_states(sess, man, {}):
+            svc = next(s for s in man["service"] if s["name"] == n)
+            rp = svc.get("ready_port", port)
+            services.append({"name": n, "port": rp if isinstance(rp, int) and not isinstance(rp, bool) else None, "state": "up" if st == "running" else st})
+    else:
+        for svc in man.get("service", []):
+            rp = svc.get("ready_port", port)
+            services.append({"name": svc["name"], "port": rp if isinstance(rp, int) and not isinstance(rp, bool) else None, "state": "down"})
+    st = project_status(name, man) if running else None
+    git = {"branch": None, "dirty": 0, "open_prs": 0, "repo_url": None}
+    if (Path(path) / ".git").exists():
+        slug = github_slug(path)
+        prs, _, _ = cached_prs(name, path)
+        git = {"branch": branch_of(path), "dirty": len([l for l in git_out(path, "status", "--porcelain").splitlines() if l.strip()]),
+               "open_prs": len(prs or []), "repo_url": f"https://github.com/{slug}" if slug else None}
+    return {"name": name, "path": str(path), "port": port, "share_port": share,
+            "url": f"http://127.0.0.1:{port}" if port else None,
+            "share_url": f"https://{host}:{share}" if share and host else None,
+            "session": running, "services": services,
+            "dot": st[0] if st else None, "problems": red_findings(name, man) if running else [],
+            "worker": worker_sess(name) in run_set, "git": git}
+
+
+def status_json():
+    from concurrent.futures import ThreadPoolExecutor
+    mans = load_manifests()
+    projects = {n: manifest_path(m) for n, m in mans.items()}
+    if ROOT.is_dir():
+        for d in sorted(ROOT.iterdir()):
+            if d.is_dir() and not d.name.startswith(".") and (d / ".git").exists() and d.name not in projects:
+                projects[d.name] = d
+    run_set = running_sessions()
+    host = tailnet_host() if any(m.get("share_port") for m in mans.values()) else None
+    with ThreadPoolExecutor(8) as ex:
+        out = list(ex.map(lambda kv: project_json(kv[0], mans.get(kv[0]), kv[1], run_set, host), sorted(projects.items())))
+    return out
