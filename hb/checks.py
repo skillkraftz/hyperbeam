@@ -809,7 +809,7 @@ def start_session(name, man, say=print, path=None, restore=None, findings=(), no
     first_claude = claude_panes[0][0]
     publish_claude_pane(sess, first_claude, plan if restore else claude_panes[:1])      # a default layout's shell pane inherited it; its Claude pane was made before the id was known
     shell = next((p[0] for p in plan if p[1] == "shell"), None) or next((p[0] for p in plan if p[1] == "other"), None)
-    services = man.get("service", []) if man else []
+    services = man.get("service", []) if man and not man.get("archived") else []
     if services:
         send_line(first_claude, "echo '[hyperbeam] starting services; Claude starts when they are done'")
     failures = []
@@ -819,6 +819,7 @@ def start_session(name, man, say=print, path=None, restore=None, findings=(), no
         if target is None:
             target = new_pane(["new-window", "-d", "-t", f"{sess}:", "-n", win, "-c", str(path)])
         send_line(target, service_line(man, name, svc))
+        svc_started(name, win)
         say(f"{name}: started {win}, waiting...")
         result = wait_ready(sess, win, svc, man.get("port"))
         say(f"{name}: {win}: {result}")

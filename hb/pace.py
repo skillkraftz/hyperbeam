@@ -274,7 +274,7 @@ def pace_unaudited(now, days=PACE_AUDIT_DAYS):
             continue
         if r and re.search(r"audit", r["task"], re.I) and now - report_time(r) < days * 86400:
             recent.add(sanitize(r["project"]))
-    return [n for n in load_manifests() if sanitize(n) not in recent]
+    return [n for n, m in load_manifests().items() if sanitize(n) not in recent and not m.get("archived")]
 
 
 def pace_spare_wanted(five, week, st, now):
@@ -390,5 +390,7 @@ def cmd_pace(a):
     """hyperbeam pace [--dry] [--install]: the usage pacing check (the timer runs it every 15 min)."""
     if a.install:
         return pace_install()
+    if not a.dry:
+        idle_tick()
     pace_run(dry=a.dry)
     return 0

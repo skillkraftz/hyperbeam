@@ -475,6 +475,125 @@ def service_window_up(sess, svc, port):
     return not re.search(r"\[hyperbeam\] exited: \d+", tmux("capture-pane", "-p", "-t", f"={sess}:={svc['name']}", check=False).stdout)
 
 
+IDLE_STOP = 3600          # seconds without a connection to a service's port before hyperbeam stops it (manifest `keep_running = true` opts out)
+
+
+def starter():
+    """Who is starting services now: HB_STARTED_BY (`hyperbeam work` sets "worker" while it starts the session), "worker" inside a worker's session, else "andy"."""
+    return os.environ.get("HB_STARTED_BY") or ("worker" if os.environ.get("HB_WORKER") == "1" else "andy")
+
+
+def svc_file(name):
+    return project_dir(name) / "services.json"
+
+
+def svc_records(name):
+    """{service: {"by": "andy"|"worker"|"unknown", "since": t, "seen": t of the last connection}} of the services hyperbeam started."""
+    try:
+        return json.loads(svc_file(name).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def svc_save(name, recs):
+    try:
+        svc_file(name).write_text(json.dumps(recs))
+    except OSError:
+        pass
+
+
+def svc_started(name, win, by=None, now=None):
+    now = now or time.time()
+    recs = svc_records(name)
+    recs[win] = {"by": by or starter(), "since": now, "seen": now}
+    svc_save(name, recs)
+
+
+def svc_forget(name, wins):
+    recs = svc_records(name)
+    for w in wins:
+        recs.pop(w, None)
+    svc_save(name, recs)
+
+
+def port_active(port):
+    """True when something is connected to the port now, or was a moment ago (a closed connection stays in TIME-WAIT for a minute): a request."""
+    return any("LISTEN" not in l for l in run("ss", "-tanH", f"sport = :{port}").splitlines() if l.strip())
+
+
+def svc_port(man, svc):
+    rp = svc.get("ready_port", man.get("port") if "ready_delay" not in svc else None)
+    return rp if isinstance(rp, int) and not isinstance(rp, bool) else None
+
+
+def idle_tick(now=None):
+    """Stop the services hyperbeam started that nobody connected to for IDLE_STOP seconds (not keep_running, not archived; only services with a port).
+    A running service with no record is adopted ("unknown") with the clock starting now. Each stop goes to <reports>/services.log. -> [(project, service)]."""
+    now = now or time.time()
+    stopped = []
+    for name, man in load_manifests().items():
+        sess = sanitize(name)
+        if man.get("keep_running") or man.get("archived") or not session_exists(sess):
+            continue
+        recs = svc_records(name)
+        for svc in man.get("service", []):
+            port = svc_port(man, svc)
+            if port is None or not port_open(port):
+                continue
+            rec = recs.get(svc["name"])
+            if rec is None:
+                svc_started(name, svc["name"], "unknown", now)
+                continue
+            if port_active(port):
+                rec["seen"] = now
+                svc_save(name, recs)
+            elif now - rec.get("seen", now) >= IDLE_STOP:
+                stop_services(name, man, lambda m: None, only={svc["name"]})
+                reports_dir(name).mkdir(parents=True, exist_ok=True)
+                with open(reports_dir(name) / "services.log", "a") as f:
+                    f.write(time.strftime("%F %T ", time.localtime(now)) + f"stopped {svc['name']} (port {port}): started by {rec.get('by')} {fmt_age(now - rec.get('since', now))} ago, "
+                            f"idle {fmt_age(now - rec.get('seen', now))}\n")
+                stopped.append((name, svc["name"]))
+    return stopped
+
+
+def fmt_age(sec):
+    m = int(sec // 60)
+    return f"{m}m" if m < 120 else f"{m // 60}h{m % 60:02d}m"
+
+
+def stop_worker_services(name, man, say=lambda m: None):
+    """`close`: stop the services a worker's `work` started (the user's own stay up)."""
+    wins = {w for w, r in svc_records(name).items() if r.get("by") == "worker"}
+    return stop_services(name, man, say, only=wins) if wins else []
+
+
+def set_archived(name, on):
+    """Add or remove `archived = true` at the top level of projects/NAME.toml."""
+    f = MANIFESTS / f"{name}.toml"
+    if not f.is_file():
+        sys.exit(f"hyperbeam: {name} has no manifest")
+    lines = [l for l in f.read_text().splitlines(keepends=True) if not re.match(r"archived\s*=", l)]
+    if on:
+        i = next((i for i, l in enumerate(lines) if l.startswith("[")), len(lines))
+        while i > 0 and not lines[i - 1].strip():
+            i -= 1
+        lines.insert(i, "archived = true\n")
+    f.write_text("".join(lines))
+
+
+def cmd_archive(a):
+    """hyperbeam archive|unarchive NAME: archived projects are not audited, start no services; their running services are stopped now."""
+    on = a.cmd_name == "archive"
+    set_archived(a.name, on)
+    if on:
+        man = load_manifests().get(a.name)
+        if man and session_exists(sanitize(a.name)):
+            stop_services(a.name, man)
+    print(f"{a.name}: {'archived' if on else 'unarchived'}")
+    return 0
+
+
 def ensure_services(name, man, say=print):
     """Make the session exist and every manifest service run: a missing session is started (open_project); in an existing one, each service in manifest order
     gets its window made when missing, its command typed when the window is idle or has exited, then wait_ready. Idempotent: a service that answers is left alone.
@@ -482,6 +601,9 @@ def ensure_services(name, man, say=print):
     sess = sanitize(name)
     man = man or {}
     path = manifest_path(man) if man.get("path") else known_path(name)
+    if man.get("archived"):
+        say(f"{name}: archived: no services started")
+        return []
     if not session_exists(sess):
         open_project(name, path, man or None, ask_tty, say)
         return [f"service {n} {st} ({d})" for n, st, d in service_states(sess, man, {}) if st in ("down", "exited")]
@@ -504,6 +626,7 @@ def ensure_services(name, man, say=print):
             idle = bool(re.search(r"\[hyperbeam\] exited: \d+", pane)) or cur in SHELLS
         if idle:
             send_line(target, service_line(man, name, svc))
+            svc_started(name, win)
             say(f"{name}: started {win}, waiting...")
         result = wait_ready(sess, win, svc, man.get("port"))
         say(f"{name}: {win}: {result}")
@@ -512,7 +635,7 @@ def ensure_services(name, man, say=print):
     return problems
 
 
-def stop_services(name, man, say=print):
+def stop_services(name, man, say=print, only=None):
     """Stop only the manifest's services (reverse order): its `stop` command if any, Ctrl-C in its window, wait for the port to close, then the window is
     killed. The session, Claude and the shell stay. -> list of problem sentences."""
     sess = sanitize(name)
@@ -524,6 +647,9 @@ def stop_services(name, man, say=print):
     problems = []
     for svc in reversed(man.get("service", [])):
         win = svc["name"]
+        if only is not None and win not in only:
+            continue
+        svc_forget(name, [win])
         if "stop" in svc:
             r = subprocess.run(svc["stop"], shell=True, cwd=path, env=env, capture_output=True, text=True, timeout=120)
             if r.returncode:
@@ -597,7 +723,7 @@ def project_json(name, man, path, run_set, host):
             "share_url": f"https://{host}:{share}" if share and host else (man.get("url") if not share else None),
             "session": running, "services": services,
             "dot": st[0] if st else None, "problems": red_findings(name, man) if running else [],
-            "worker": worker_sess(name) in run_set, "git": git}
+            "worker": worker_sess(name) in run_set, "git": git, "archived": bool(man.get("archived"))}
 
 
 def status_json():

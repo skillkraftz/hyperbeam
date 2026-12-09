@@ -2,6 +2,7 @@
 # committed previews/ and build/<book>/ output can be viewed from the phone over Tailscale.
 path = "~/projects/journal-system"
 port = 3104
+archived = true     # its GitHub repo is archived (Andy, 12-09): no audits, no services
 
 [[service]]
 name = "previews"
