@@ -477,7 +477,10 @@ def usage_records(since=0.0):
 
 
 def cmd_usage(a):
-    print("\n".join(usage_report("week" if a.week else "all" if a.all else "today")))
+    if a.week and not a.all:
+        print("\n".join(usage_week_report(last=a.last)))
+        return 0
+    print("\n".join(usage_report("all" if a.all else "today")))
     return 0
 
 
