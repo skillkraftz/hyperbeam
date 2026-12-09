@@ -260,6 +260,136 @@ def cmd_send(a):
     return 0
 
 
+def proc_table():
+    """{pid: (ppid, pgrp, state, starttime)} of every process, from /proc."""
+    out = {}
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            f = (d / "stat").read_text().rsplit(")", 1)[1].split()
+            out[int(d.name)] = (int(f[1]), int(f[2]), f[0], f[19])
+        except (OSError, IndexError, ValueError):
+            pass
+    return out
+
+
+def descendants(roots, table):
+    """The pids under `roots` (themselves included) in the process table."""
+    kids = {}
+    for pid, (pp, *_r) in table.items():
+        kids.setdefault(pp, []).append(pid)
+    seen, todo = set(), [r for r in roots if r in table]
+    while todo:
+        p = todo.pop()
+        if p not in seen:
+            seen.add(p)
+            todo += kids.get(p, [])
+    return seen
+
+
+def listening_pids(pids):
+    """The subset of `pids` that hold a TCP socket in LISTEN state."""
+    inodes = set()
+    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            inodes |= {l.split()[9] for l in Path(f).read_text().splitlines()[1:] if l.split()[3] == "0A"}
+        except (OSError, IndexError):
+            pass
+    out = set()
+    for p in pids:
+        try:
+            for fd in Path(f"/proc/{p}/fd").iterdir():
+                t = os.readlink(fd)
+                if t.startswith("socket:[") and t[8:-1] in inodes:
+                    out.add(p)
+                    break
+        except OSError:
+            pass
+    return out
+
+
+def stop_pids(table_pids, groups=False, wait=3.0):
+    """SIGTERM, then SIGKILL after `wait` seconds, for {pid: starttime} (a pid whose start time changed is a reused pid and is left alone). With groups=True each
+    pid is a process-group leader and the whole group goes. -> how many were stopped."""
+    def live():
+        t = proc_table()
+        if groups:
+            return {p for p, st in table_pids.items() if any(g == p and s != "Z" for _, g, s, _x in t.values()) and (p not in t or t[p][3] == st)}
+        return {p for p, st in table_pids.items() if p in t and t[p][3] == st and t[p][2] != "Z"}
+    todo = live()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for p in todo:
+            try:
+                (os.killpg if groups else os.kill)(p, sig)
+            except OSError:
+                pass
+        end = time.time() + (wait if sig == signal.SIGTERM else 1)
+        while time.time() < end and live():
+            time.sleep(0.1)
+        todo = live()
+        if not todo:
+            break
+    return len(table_pids) - len(todo)
+
+
+def cmd_bg(a):
+    """hyperbeam bg NAME -- COMMAND...: the workers' way to start a server or any background command. It runs detached in a process group of its own (output in the
+    worker's folder, bg-N.log) and is recorded, so `hyperbeam close NAME` stops it. Prints its pid and log."""
+    cmd = [c for i, c in enumerate(a.cmd) if not (i == 0 and c == "--")]
+    if not cmd:
+        sys.exit("usage: hyperbeam bg NAME -- COMMAND...   (e.g. hyperbeam bg jambeam -- uv run jambeam --port 3951)")
+    if not project_exists(a.name):
+        sys.exit(f"hyperbeam bg: no project called {a.name} (try `hyperbeam scan`)")
+    wd = worker_dir(a.name)
+    f = wd / "bg.json"
+    try:
+        recs = json.loads(f.read_text())
+    except (OSError, ValueError):
+        recs = []
+    log = wd / f"bg-{len(recs) + 1}.log"
+    with log.open("ab") as lf:
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            sys.exit(f"hyperbeam bg: cannot start {cmd[0]}: {e}")
+    time.sleep(0.2)
+    recs.append({"pid": p.pid, "start": proc_table().get(p.pid, (0, 0, "", ""))[3], "cmd": shlex.join(cmd), "log": str(log), "time": time.time()})
+    f.write_text(json.dumps(recs))
+    print(f"{a.name}: started pid {p.pid} (process group {p.pid}); log {log}; `hyperbeam close {a.name}` stops it")
+    return 0
+
+
+def stop_worker_processes(name, pane_pids, say=lambda m: None):
+    """`close`: stop what the worker started: the `hyperbeam bg` commands (process group kill), then any process that listens on a port and is a descendant of
+    the worker's session panes (`pane_pids`, taken before the session was killed) or carries the worker's HB_STATE in its environment (reparented to init)."""
+    wd = worker_dir(name)
+    try:
+        recs = json.loads((wd / "bg.json").read_text())
+    except (OSError, ValueError):
+        recs = []
+    n = stop_pids({r["pid"]: r["start"] for r in recs}, groups=True)
+    for r in recs:
+        say(f"stopped background command: {r['cmd']}")
+    me = {os.getpid(), os.getppid()}
+    table = proc_table()
+    mine = descendants(pane_pids, table) - me
+    tag = f"HB_STATE={wd}".encode()
+    for pid in table:
+        try:
+            if tag in (Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")) and pid not in me:
+                mine.add(pid)
+        except OSError:
+            pass
+    srv = listening_pids(mine)
+    if srv:
+        tree = descendants(srv, table) - me
+        stop_pids({p: table[p][3] for p in tree if p in table})
+        for p in sorted(srv):
+            say(f"stopped process {p} listening on a port (started by the worker)")
+    return n + len(srv)
+
+
 def cmd_close(a):
     """hyperbeam close NAME: end the worker session claude-NAME. Never the user's session NAME. The worktrees the worker added under ~/.cache/hyperbeam-work are removed
     (with --force: screenshots, .venv) when nothing is uncommitted and no commit exists only there; the others are listed."""
@@ -272,7 +402,15 @@ def cmd_close(a):
     st, _, rec = worker_state(a.name)
     if not getattr(a, "force", False) and (st == "working" or (st == "finished" and not newest_report(a.name, rec.get("sent", rec.get("time", 0))))):
         sys.exit(f"hyperbeam close: the worker of {a.name} is {'still working' if st == 'working' else 'finished but has no report yet'}; `hyperbeam wait {a.name}` first, or close --force")
+    try:
+        pane_pids = {int(x) for x in tmux("list-panes", "-s", "-t", f"={wsess}", "-F", "#{pane_pid}", check=False).stdout.split()}
+    except Exception:
+        pane_pids = set()
     tmux("kill-session", "-t", f"={wsess}", check=False)
+    try:                                                    # what the worker started with `hyperbeam bg`, and servers it left listening
+        stop_worker_processes(a.name, pane_pids, lambda m: print(f"  {m}"))
+    except Exception:
+        pass
     try:                                                    # services the worker's `work` started go down; the user's stay
         stop_worker_services(a.name, load_manifests().get(a.name) or {}, lambda m: print(f"  {m}"))
     except Exception:

@@ -44,6 +44,7 @@ hyperbeam itself in `~/projects/hyperbeam`, on branches, like any project.
 | | |
 |---|---|
 | `hyperbeam` (Ctrl+Alt+H) | the sidebar: click a row, double-click to open its session |
+| `hyperbeam bg NAME -- CMD...` | a worker's way to start a server: `close` stops it (and servers its session left listening) |
 | `hyperbeam work NAME FILE` / `wait NAME` / `send NAME FILE` / `close NAME` | the manager's loop: start a worker, wait for its report, send it review feedback, end it |
 | `hyperbeam status` / `reports [NAME]` | which sessions and workers exist and what they are doing / the reports with their cost |
 | `hyperbeam tidy [NAME] [--yes]` | list (and with `--yes` delete) merged branches and worktrees |
