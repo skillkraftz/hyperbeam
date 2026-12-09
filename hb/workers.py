@@ -162,6 +162,7 @@ def cmd_work(a):
     findings, notes = start_check(name, path)
     trust_folder(path)
     if not session_exists(sess):
+        os.environ["HB_STARTED_BY"] = "worker"             # the services this starts are the worker's: `close` stops them
         start_session(name, man, print, path=path, restore=load_layout(name), findings=findings, notes=notes)
         touch_opened(name)
     if not wait_for_claude(CLAUDE_FIND_WAIT):
@@ -272,6 +273,10 @@ def cmd_close(a):
     if not getattr(a, "force", False) and (st == "working" or (st == "finished" and not newest_report(a.name, rec.get("sent", rec.get("time", 0))))):
         sys.exit(f"hyperbeam close: the worker of {a.name} is {'still working' if st == 'working' else 'finished but has no report yet'}; `hyperbeam wait {a.name}` first, or close --force")
     tmux("kill-session", "-t", f"={wsess}", check=False)
+    try:                                                    # services the worker's `work` started go down; the user's stay
+        stop_worker_services(a.name, load_manifests().get(a.name) or {}, lambda m: print(f"  {m}"))
+    except Exception:
+        pass
     rec = worker_state(a.name)[2]                           # read before the worker's folder goes: its refs at the start say which branches are the worker's
     shutil.rmtree(project_dir(a.name) / "worker", ignore_errors=True)
     try:                                                    # the worktrees the worker added go with it; quietly, never a reason to fail
@@ -356,6 +361,11 @@ def cmd_status(a):
         w = worker_state(n)[0] if worker_sess(n) in run_set else ""
         if sanitize(n) in run_set or w:
             print(f"{n}: session running" + (f"; worker {w}" if w else ""))
+            man, now = load_manifests().get(n) or {}, time.time()
+            for sv in man.get("service", []):
+                rec, port = svc_records(n).get(sv["name"]), svc_port(man, sv)
+                if rec and port and port_open(port):
+                    print(f"  {sv['name']}: started by {rec.get('by')}, idle {fmt_age(now - rec.get('seen', now))}" + (", kept running" if man.get("keep_running") else ""))
     for r in scan():                                        # worktrees under ~/.cache/hyperbeam-work of a project with no worker running
         if r.get("git") and worker_sess(r["name"]) not in run_set and (Path(r["path"]) / ".git").exists():
             for d, b in work_worktree_info(r["path"]):

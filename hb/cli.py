@@ -175,6 +175,10 @@ def main():
     o.add_argument("name")
     o.add_argument("-d", "--detach", action="store_true", help="start the session but do not attach")
     o.set_defaults(f=cmd_open)
+    for verb, h in (("archive", "no audits, no services start; stops running ones (manifest: archived = true)"), ("unarchive", "undo archive")):
+        ar = sub.add_parser(verb, help=h)
+        ar.add_argument("name")
+        ar.set_defaults(f=cmd_archive, cmd_name=verb)
     s = sub.add_parser("stop", help="run stop commands, kill the session, check the ports")
     s.add_argument("name")
     s.add_argument("--force", action="store_true", help="skip the wrap-up check")

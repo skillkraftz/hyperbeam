@@ -4,6 +4,7 @@
 # Publishes 0.0.0.0:3130, so the phone reaches it over Tailscale. Needs ~/projects/planbeam/.env (see PRIVATE.md).
 path = "~/projects/planbeam"
 port = 3130
+keep_running = true     # never idle-stopped
 url = "https://xps-1.tail9babd7.ts.net:10000"     # its phone link is tailnet port 10000 (see its README), not a share_port
 
 [[service]]

@@ -257,6 +257,11 @@ def cmd_listen(a):
             except Exception as e:
                 listen_log(f"shift usage check: {e}")
         try:
+            for proj, svc in idle_tick():            # every poll: a request leaves a TIME-WAIT socket for a minute, so a 30 s look sees it
+                listen_log(f"idle: stopped {proj}/{svc}")
+        except Exception as e:
+            listen_log(f"idle stop: {e}")
+        try:
             shift_stop_retry()
         except Exception as e:
             listen_log(f"shift stop retry: {e}")
