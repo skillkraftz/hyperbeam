@@ -46,6 +46,13 @@ def session_env(man, name=None):
     return env
 
 
+def service_line(man, name, svc):
+    """The line typed into a service window: the session's env (HB_PORT, HOST, ...) exported first, so a window of an older session or a re-typed
+    command in an old shell sees the same values as at session creation, then the command and the exit marker."""
+    ex = " ".join(f"{k}={shlex.quote(v)}" for k, v in session_env(man, name).items())
+    return f'export {ex}; {svc["cmd"]}; echo "[hyperbeam] exited: $?"'
+
+
 def manifest_path(man):
     return Path(os.path.expanduser(man["path"]))
 

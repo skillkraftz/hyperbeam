@@ -503,7 +503,7 @@ def ensure_services(name, man, say=print):
             cur = tmux("display-message", "-p", "-t", target, "#{pane_current_command}", check=False).stdout.strip()
             idle = bool(re.search(r"\[hyperbeam\] exited: \d+", pane)) or cur in SHELLS
         if idle:
-            send_line(target, f'{svc["cmd"]}; echo "[hyperbeam] exited: $?"')
+            send_line(target, service_line(man, name, svc))
             say(f"{name}: started {win}, waiting...")
         result = wait_ready(sess, win, svc, man.get("port"))
         say(f"{name}: {win}: {result}")

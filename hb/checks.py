@@ -818,7 +818,7 @@ def start_session(name, man, say=print, path=None, restore=None, findings=(), no
         target = next((p[0] for p in plan if p[1] == f"service:{win}"), None)
         if target is None:
             target = new_pane(["new-window", "-d", "-t", f"{sess}:", "-n", win, "-c", str(path)])
-        send_line(target, f'{svc["cmd"]}; echo "[hyperbeam] exited: $?"')
+        send_line(target, service_line(man, name, svc))
         say(f"{name}: started {win}, waiting...")
         result = wait_ready(sess, win, svc, man.get("port"))
         say(f"{name}: {win}: {result}")

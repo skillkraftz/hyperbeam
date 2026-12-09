@@ -56,6 +56,12 @@ class Services(unittest.TestCase):
         self.assertEqual(hb.ensure_services("proj", self.man, lambda m: None), [])
         self.assertEqual(sorted(self.windows()), ["dev", "work"])
 
+    def test_service_command_sees_the_session_env(self):
+        out = self.tmp / "env.txt"
+        self.man["service"] = [{"name": "dev", "cmd": f'echo "$HB_PORT $HOST $HB_PROJECT" > {out}; python3 -m http.server {self.port} --bind 127.0.0.1', "ready_timeout": 20}]
+        self.assertEqual(hb.ensure_services("proj", self.man, lambda m: None), [])
+        self.assertEqual(out.read_text().strip(), f"{self.port} 0.0.0.0 proj")
+
     def test_stop_services_keeps_session_then_start_and_restart(self):
         hb.ensure_services("proj", self.man, lambda m: None)
         self.assertEqual(hb.stop_services("proj", self.man, lambda m: None), [])
