@@ -12,7 +12,7 @@ loader.exec_module(shots)
 PAGES = [{"name": "overflow", "path": "/overflow.html"}, {"name": "tiny", "path": "/tiny.html"}, {"name": "clean", "path": "/clean.html"}, {"name": "noviewport", "path": "/noviewport.html"},
          {"name": "badaction", "path": "/clean.html", "actions": ["click:#nope"]},
          {"name": "modal", "path": "/modal.html"}, {"name": "clamped", "path": "/clamped.html"}, {"name": "unclamped", "path": "/unclamped.html"},
-         {"name": "sticky", "path": "/sticky.html"}, {"name": "fixedcover", "path": "/fixedcover.html"}]
+         {"name": "sticky", "path": "/sticky.html"}, {"name": "quiet", "path": "/quiet.html"}, {"name": "quiet-expected", "path": "/quiet.html", "expect_errors": True}, {"name": "fixedcover", "path": "/fixedcover.html"}]
 
 
 class Quiet(SimpleHTTPRequestHandler):
@@ -47,6 +47,15 @@ class Browser(unittest.TestCase):
         self.assertIn("overlap", k)
         self.assertIn("image", k)
         self.assertIn("console-error", k)
+
+    def test_links_in_text_and_images_sized_by_css_are_not_findings(self):
+        for size in ("phone-390", "desktop"):
+            self.assertNotIn("tap-target", self.kinds("quiet", size))
+            self.assertNotIn("image", self.kinds("quiet", size))
+
+    def test_expect_errors_hides_console_errors_of_that_page_only(self):
+        self.assertIn("console-error", self.kinds("quiet", "desktop"))        # the 404 of the fetch
+        self.assertNotIn("console-error", self.kinds("quiet-expected", "desktop"))
 
     def test_text_behind_a_modal_dialog_and_screen_reader_text_is_not_an_overlap(self):
         self.assertNotIn("overlap", self.kinds("modal", "phone-390"))

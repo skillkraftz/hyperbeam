@@ -24,6 +24,13 @@ class Spec(unittest.TestCase):
         self.assertEqual((d["base"], d["demo"]), ("demo", "run-demo --port $PORT"))
         self.assertEqual(hb.shots_spec("p", MAN, "auto")["mode"], "live")
 
+    def test_waits_and_expect_errors_go_into_the_spec(self):
+        m = {"shots": {**MAN["shots"], "load_wait": 1400, "step_wait": 500, "pages": [{"name": "a", "path": "/", "expect_errors": True}, {"name": "b", "path": "/"}]}}
+        s = hb.shots_spec("p", m, "demo")
+        self.assertEqual(s["waits"], {"load": 1400, "step": 500})
+        self.assertEqual([p["expect_errors"] for p in s["pages"]], [True, False])
+        self.assertNotIn("waits", hb.shots_spec("p", MAN, "demo"))
+
     def test_auto_without_live_url_is_demo(self):
         m = {"shots": {k: v for k, v in MAN["shots"].items() if k != "live_url"}}
         self.assertEqual(hb.shots_spec("p", m, "auto")["mode"], "demo")
