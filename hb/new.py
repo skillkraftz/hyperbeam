@@ -113,6 +113,22 @@ def new_files(name, kind, about, port, share_port=None):
 
 
 def cmd_new(a):
+    """`hyperbeam new`; with --json the progress text goes to stderr and stdout gets one JSON object (name, path, port, share_port, repo_url or gh_command)."""
+    if not getattr(a, "json", False):
+        return _cmd_new(a)
+    import contextlib
+    with contextlib.redirect_stdout(sys.stderr):
+        rc = _cmd_new(a)
+    man = load_manifests().get(a.name, {})
+    path = ROOT / a.name
+    slug = github_slug(path)
+    print(json.dumps({"name": a.name, "path": str(path), "port": man.get("port"), "share_port": man.get("share_port"),
+                      "repo_url": f"https://github.com/{slug}" if slug else None,
+                      "gh_command": None if slug else f"gh repo create skillkraftz/{a.name} --private --source ~/projects/{a.name} --remote origin --push"}))
+    return rc
+
+
+def _cmd_new(a):
     name = a.name
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
         sys.exit("hyperbeam new: the name is lowercase letters, digits, - and _")

@@ -345,8 +345,11 @@ def clean_worker_worktrees(path, before):
     return left
 
 
-def cmd_status(_):
-    """hyperbeam status: which project sessions run, and each worker's state."""
+def cmd_status(a):
+    """hyperbeam status: which project sessions run, and each worker's state. --json: one object per project (dashbeam's Projects tab)."""
+    if getattr(a, "json", False):
+        print(json.dumps(status_json(), indent=1))
+        return 0
     run_set = running_sessions()
     for r in scan():
         n = r["name"]
