@@ -243,8 +243,13 @@ def cmd_send(a):
     if not text.strip():
         sys.exit("hyperbeam send: nothing to send")
     pane = f"={wsess}:"
+    sf = worker_dir(a.name) / "started.json"
+    try:
+        rec = json.loads(sf.read_text())                    # read again just before the write: the hooks write this file too (reported, prompted)
+    except (OSError, ValueError):
+        pass
     rec["sent"] = time.time()                               # `wait` takes only reports written after this one, and a finished state only after Claude took the prompt (rec["prompted"])
-    (worker_dir(a.name) / "started.json").write_text(json.dumps(rec))
+    sf.write_text(json.dumps(rec))
     (worker_dir(a.name) / "claude").write_text("working\n")  # until its hook says so, it is not finished
     tmux("set-buffer", "-b", "hb-send", "--", text.strip())
     tmux("paste-buffer", "-p", "-d", "-b", "hb-send", "-t", pane)
@@ -263,6 +268,9 @@ def cmd_close(a):
         sys.exit(f"hyperbeam close: {a.name} has no worker")
     if tmux("show-environment", "-t", f"={wsess}", "HB_WORKER", check=False).stdout.strip() != "HB_WORKER=1":
         sys.exit(f"hyperbeam close: the session {wsess} is not a worker (no HB_WORKER); not touching it")
+    st, _, rec = worker_state(a.name)
+    if not getattr(a, "force", False) and (st == "working" or (st == "finished" and not newest_report(a.name, rec.get("sent", rec.get("time", 0))))):
+        sys.exit(f"hyperbeam close: the worker of {a.name} is {'still working' if st == 'working' else 'finished but has no report yet'}; `hyperbeam wait {a.name}` first, or close --force")
     tmux("kill-session", "-t", f"={wsess}", check=False)
     rec = worker_state(a.name)[2]                           # read before the worker's folder goes: its refs at the start say which branches are the worker's
     shutil.rmtree(project_dir(a.name) / "worker", ignore_errors=True)

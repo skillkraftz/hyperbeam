@@ -120,6 +120,13 @@ class Shift(unittest.TestCase):
         self.assertIsNone(hb.shift_running())
         self.assertEqual(json.loads(f.read_text())[-1]["stop_why"], "06:00")
 
+    def test_a_shift_whose_end_has_long_passed_is_not_running(self):
+        t0 = lt("02:00")
+        hb.shift_record_save({"shift": "night", "started": t0, "until": "06:00", "why": "timer", "stopped": None, "stop_why": None, "pasted": t0})
+        self.assertEqual(hb.shift_running(now=lt("05:00"))["shift"], "night")
+        self.assertEqual(hb.shift_running(now=lt("06:30"))["shift"], "night")      # the stop timer is a little late: still running
+        self.assertIsNone(hb.shift_running(now=lt("08:00")))                      # the timer never fired: the next start is not blocked
+
     def test_busy_manager_gives_up(self):
         out = []
         with mock.patch.object(hb, "manager_pane", return_value="%1"), mock.patch.object(hb, "pane_ready", return_value=False), mock.patch.object(hb.time, "sleep"):

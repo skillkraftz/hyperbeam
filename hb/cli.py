@@ -277,6 +277,7 @@ def main():
     sd.set_defaults(f=cmd_send)
     cl = sub.add_parser("close", help="the manager's: end a project's worker session (claude-NAME); never the user's session")
     cl.add_argument("name")
+    cl.add_argument("--force", action="store_true", help="also when the worker is still working or has no report")
     cl.set_defaults(f=cmd_close)
     td = sub.add_parser("tidy", help="list merged branches (local and remote) and clean merged worktrees of a project (default: all); --yes deletes them")
     td.add_argument("name", nargs="?")
