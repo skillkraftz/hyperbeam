@@ -45,15 +45,95 @@ class Pace(unittest.TestCase):
 
     def test_no_spare(self):
         self.run_pace(rl(five=(80, 70), week=(40, 100)))              # projects to 104%
-        self.run_pace(rl(five=(10, 200), week=(40, 100)))             # more than 90 min left
+        self.run_pace(rl(five=(40, 200), week=(40, 100)))             # projects to 120%
         self.run_pace(rl(five=(55, -5), week=(40, 100)))              # window over
         self.assertEqual(self.pasted, [])
 
     def test_one_per_window(self):
         _, st = self.run_pace(rl(five=(55, 70), week=(40, 100)))
         self.assertEqual(len(self.pasted), 1)
-        self.run_pace(rl(five=(56, 40), week=(40, 100), t=NOW + 30 * 60), st, now=NOW + 30 * 60)   # same window, 30 min later (resets_at is NOW + 70 min)
+        self.run_pace(rl(five=(56, 70), week=(40, 100), t=NOW + 15 * 60) | {}, st, now=NOW + 15 * 60)   # same picture 15 min later
         self.assertEqual(self.pasted, [])
+
+    def five_at(self, used, left_min, t):
+        return {"at": t - 60, "five_hour": {"used_percentage": used, "resets_at": t + left_min * 60}, "seven_day": {"used_percentage": 40, "resets_at": t + 100 * H}}
+
+    def test_early_spare(self):
+        # 3 h left of 5 (2 h in) at 20% -> projected 50%: nudged though far from the reset; names what to pull
+        with mock.patch.object(hb, "pace_unaudited", lambda now: ["alpha", "beta"]):
+            self.run_pace(self.five_at(20, 180, NOW + 120 * 60), now=NOW + 120 * 60)
+        self.assertEqual(len(self.pasted), 1)
+        self.assertIn("night.md open items first", self.pasted[0])
+        self.assertIn("not audited in 3+ days (alpha, beta)", self.pasted[0])
+
+    def test_early_not_spare_at_60(self):
+        t = NOW + 120 * 60                                            # 2 h in, 24% used -> projected exactly 60: not under
+        self.run_pace(self.five_at(24, 180, t), now=t)
+        self.assertEqual(self.pasted, [])
+        self.run_pace(self.five_at(23, 180, t), now=t)
+        self.assertEqual(len(self.pasted), 1)
+
+    def test_early_spare_needs_weekly_budget(self):
+        t = NOW + 120 * 60
+        d = self.five_at(20, 180, t)
+        d["seven_day"] = {"used_percentage": 90, "resets_at": t + 100 * H}   # over budget: only the week message
+        self.run_pace(d, now=t)
+        self.assertEqual(len(self.pasted), 1)
+        self.assertIn("[pace] week", self.pasted[0])
+
+    def test_repeat_rule(self):
+        t0 = NOW + 60 * 60                                            # 1 h in, 2% used
+        _, st = self.run_pace(self.five_at(2, 240, t0), now=t0)
+        self.assertEqual(len(self.pasted), 1)
+        t = t0 + 15 * 60
+        self.run_pace(self.five_at(6, 225, t), st, now=t)            # 15 min later, +4 points: wait
+        self.assertEqual(self.pasted, [])
+        self.run_pace(self.five_at(13, 225, t), st, now=t)            # +11 points (still projected < 60): picture changed
+        self.assertEqual(len(self.pasted), 1)
+
+    def test_repeat_after_45_min(self):
+        t0 = NOW + 60 * 60
+        _, st = self.run_pace(self.five_at(2, 240, t0), now=t0)
+        t = t0 + 44 * 60
+        self.run_pace(self.five_at(3, 196, t), st, now=t)
+        self.assertEqual(self.pasted, [])
+        t = t0 + 45 * 60
+        self.run_pace(self.five_at(3, 195, t), st, now=t)
+        self.assertEqual(len(self.pasted), 1)
+
+    def test_repeat_when_under_60_min_left(self):
+        t0 = NOW + 100 * 60                                           # 200 min left, 5% used
+        _, st = self.run_pace(self.five_at(5, 200, t0), now=t0)
+        t = NOW + 242 * 60                                            # 58 min left; pretend the last nudge was 10 min ago with 70 min left
+        st["spare_info"][0] = t - 10 * 60
+        st["spare_info"][2] = 70 * 60
+        self.run_pace(self.five_at(30, 58, t), st, now=t)
+        self.assertEqual(len(self.pasted), 1)
+        self.run_pace(self.five_at(31, 53, t + 5 * 60), st, now=t + 5 * 60)   # already under 60 at the last nudge: wait
+        self.assertEqual(self.pasted, [])
+
+    def test_busy_pane_does_not_record(self):
+        t0 = NOW + 60 * 60
+        _, st = self.run_pace(self.five_at(10, 240, t0), ready=False, now=t0)
+        self.assertNotIn("spare_info", st)
+
+    def test_night_window_is_not_quiet(self):
+        n = time.mktime((2026, 12, 8, 3, 30, 0, 0, 0, -1))            # inside shift_night (02:00-06:00): nudged all the same
+        d = {"at": n - 60, "five_hour": {"used_percentage": 5, "resets_at": n + 100 * 60}, "seven_day": {"used_percentage": 40, "resets_at": n + 100 * H}}
+        r, st = self.run_pace(d, now=n)
+        self.assertEqual(len(self.pasted), 1)
+        self.run_pace(d | {"at": n + 10 * 60 - 60}, st, now=n + 10 * 60)   # the repeat rule still holds at night
+        self.assertEqual(self.pasted, [])
+
+    def test_unaudited(self):
+        with tempfile.TemporaryDirectory() as d:
+            rep = Path(d) / "projects" / "alpha-1" / "reports"
+            rep.mkdir(parents=True)
+            fin = time.strftime("%Y-%m-%d %H:%M", time.localtime(NOW - 2 * 86400))
+            (rep / "a.md").write_text(f"# Audit alpha read-only\n\n- project: alpha\n- started: -\n- finished: {fin}\n- branch: -\n- PR: -\n- transcript: -\n")
+            with mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: {"alpha": {}, "beta": {}}):
+                self.assertEqual(hb.pace_unaudited(NOW), ["beta"])
+                self.assertEqual(hb.pace_unaudited(NOW + 2 * 86400), ["alpha", "beta"])
 
     def test_busy_pane_retries(self):
         _, st = self.run_pace(rl(five=(55, 70), week=(40, 100)), ready=False)
@@ -104,12 +184,13 @@ class Pace(unittest.TestCase):
 
     def test_units(self):
         u = hb.pace_units()
-        self.assertIn("OnCalendar=*:00,30:00", u["hyperbeam-pace.timer"])
+        self.assertIn("OnCalendar=*:00,15,30,45:00", u["hyperbeam-pace.timer"])
         self.assertIn(" pace\n", u["hyperbeam-pace.service"])
 
     def test_trusts_higher_seen_value(self):
         st = {}
         self.run_pace(rl(five=(64, 49), week=(40, 100)), st=st)
+        st.pop("spare_info", None)                                          # not the repeat rule's business here
         r, st = self.run_pace(rl(five=(23, 49), week=(40, 100)), st=st)     # a stale writer's lower value, same window
         self.assertEqual(st["seen"]["five_hour"][1], 64)
         self.assertIn("64% used", r[0][2])                                 # acts on 64, not the stale 23
