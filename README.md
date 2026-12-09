@@ -53,7 +53,7 @@ hyperbeam itself in `~/projects/hyperbeam`, on branches, like any project.
 | `hyperbeam lab run --why TEXT -- COMMAND` | run anything test-like in the lab |
 | `hyperbeam tool recall search QUERY` | search old conversations, notes and dictation |
 | `hyperbeam night add TEXT` | put an item on the manager's night list |
-| `hyperbeam new NAME --cli` or `--web` | a new project that already has the verbs |
+| `hyperbeam new NAME --cli`, `--web` (Node) or `--py-web` (Python with a page); `--github private\|public` | a new project that already has the verbs; the web kinds also get a port, a service and the commands in the manifest, so dashbeam lists them; `--github` creates skillkraftz/NAME and pushes main (no flag: the command is printed) |
 | `hyperbeam usage`, `hyperbeam list`, `hyperbeam phone` | limits, the project list, the phone link |
 
 ![A worker's report](docs/img/report.png)

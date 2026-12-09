@@ -351,6 +351,8 @@ def main():
     nw.add_argument("name")
     nw.add_argument("--cli", action="store_true", help="a Python (uv) command line tool (the default)")
     nw.add_argument("--web", action="store_true", help="a Node web app with /version")
+    nw.add_argument("--py-web", action="store_true", help="a Python (uv) app with a web page: `NAME run --http-port N`, /version, a port and a service in the manifest")
+    nw.add_argument("--github", choices=["private", "public"], help="also create skillkraftz/NAME on GitHub (needs `gh auth login`) and push main; without it the command is printed")
     nw.add_argument("--about", help="one line: what it is")
     nw.add_argument("--no-open", action="store_true", help="do not start its session")
     nw.set_defaults(f=cmd_new)

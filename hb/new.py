@@ -11,22 +11,68 @@ def free_port():
     return port
 
 
+PYWEB_ARGS = '    r = sub.add_parser("run", help="serve the page on 127.0.0.1 (hyperbeam starts this as the service)")\n    r.add_argument("--http-port", type=int, default=PORT)\n'
+PYWEB_RUN = '    elif a.cmd == "run":\n        from .web import serve\n        serve(a.http_port)\n'
+PYWEB_WEB = ('"""The page and /version (stdlib http.server). Binds 127.0.0.1; share it with the phone through `tailscale serve`."""\nimport json\nfrom http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n\n'
+             'from . import __version__\n\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        if self.path == "/version":\n            body, kind = json.dumps({"name": "NAME", "version": __version__}).encode(), "application/json"\n'
+             '        else:\n            body, kind = f"<!doctype html><meta name=viewport content=\'width=device-width\'><title>NAME</title><h1>NAME</h1><p>v{__version__}</p>".encode(), "text/html"\n'
+             '        self.send_response(200)\n        self.send_header("content-type", kind)\n        self.send_header("content-length", str(len(body)))\n        self.end_headers()\n        self.wfile.write(body)\n\n    def log_message(self, *a):\n        pass\n\n\n'
+             'def serve(port, host="127.0.0.1"):\n    httpd = ThreadingHTTPServer((host, port), Handler)\n    print(f"NAME {__version__}: http://{host}:{httpd.server_address[1]}", flush=True)\n    try:\n        httpd.serve_forever()\n    except KeyboardInterrupt:\n        pass\n')
+PYWEB_TEST = ('import json, threading, urllib.request\nfrom http.server import ThreadingHTTPServer\n\nfrom PKG import __version__\nfrom PKG.web import Handler\n\n\n'
+              'def test_version_endpoint():\n    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)\n    threading.Thread(target=httpd.serve_forever, daemon=True).start()\n'
+              '    body = urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/version").read()\n    httpd.shutdown()\n    assert json.loads(body)["version"] == __version__\n')
+
+
+def new_manifest(name, kind, path, port):
+    """The whole manifest of a new project: web kinds get the port, the service and the verbs, so dashbeam lists them and Open starts them."""
+    man = f'path = "{path}"\n'
+    verbs = f'\n[commands]\ntest = "uv run pytest -q"\nversion = "uv run {name} version"\nhelp = "uv run {name} help"\n'
+    if kind == "cli":
+        return man + verbs
+    man += f'port = {port}\n\n[[service]]\nname = "dev"\n'
+    if kind == "web":
+        return man + 'cmd = "npm run dev"     # server.js reads $PORT\n'
+    return man + f'cmd = "uv run {name} run --http-port $HB_PORT"     # binds 127.0.0.1; for the phone: tailscale serve --bg --https={port + 5300} http://127.0.0.1:{port}\n' + verbs
+
+
+def new_github(name, path, visibility, run=subprocess.run):
+    """--github private|public: create skillkraftz/NAME and push main. Without the flag (or gh not logged in) only the command is printed."""
+    repo = f"skillkraftz/{name}"
+    if not visibility:
+        print(f"not on GitHub yet: `hyperbeam new` does it with --github private|public, or by hand: `gh repo create {repo} --private --source ~/projects/{name} --remote origin --push`")
+        return False
+    if run(["gh", "auth", "status"], capture_output=True).returncode != 0:
+        print(f"gh is not logged in: run `gh auth login`, then `gh repo create {repo} --{visibility} --source ~/projects/{name} --remote origin --push`")
+        return False
+    r = run(["gh", "repo", "create", repo, f"--{visibility}"], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"gh repo create failed: {(r.stderr or r.stdout).strip()[:200]}")
+        return False
+    run(["git", "remote", "add", "origin", f"git@github-skillkraftz:{repo}.git"], cwd=path, capture_output=True)       # the ssh alias the other projects use
+    p = run(["git", "push", "-q", "-u", "origin", "main"], cwd=path, capture_output=True, text=True)
+    print(f"github.com/{repo} ({visibility}) created" + (", main pushed" if p.returncode == 0 else f"; push failed: {p.stderr.strip()[:120]}"))
+    return p.returncode == 0
+
+
 def new_files(name, kind, about, port):
     pkg = re.sub(r"[^A-Za-z0-9]", "_", name).lower()
     today = time.strftime("%Y-%m-%d")
     f = {".gitignore": GITIGNORE}
-    cmds = {"cli": ("uv sync", f"uv run {name} ...", "uv run pytest -q"), "web": ("npm install", "npm run dev", "npm test")}[kind]
+    py = kind in ("cli", "pyweb")
+    cmds = {"cli": ("uv sync", f"uv run {name} ...", "uv run pytest -q"), "pyweb": ("uv sync", f"uv run {name} run --http-port {port}", "uv run pytest -q"),
+            "web": ("npm install", "npm run dev", "npm test")}[kind]
     f["README.md"] = (f"# {name}\n\n{about}\n\n## Why\n(What problem does this solve, for whom? Two sentences.)\n\n## Using it\n"
                       f"- `hyperbeam {name} install` ({cmds[0]}), `hyperbeam {name} update`, `hyperbeam {name} version`, `hyperbeam {name} help`, `hyperbeam {name} test` (runs in the lab).\n"
-                      + (f"- `{name} help` lists what it can do (after `hyperbeam {name} install`).\n" if kind == "cli" else f"- `npm run dev` serves it on port {port}; `/version` answers its version.\n")
+                      + (f"- `{name} help` lists what it can do (after `hyperbeam {name} install`).\n" if py else f"- `npm run dev` serves it on port {port}; `/version` answers its version.\n")
+                      + (f"- `uv run {name} run --http-port {port}` serves the page on 127.0.0.1 (hyperbeam starts it as the project's service); `/version` answers its version.\n" if kind == "pyweb" else "")
                       + "\n## Status\nPrototype. Decisions are in docs/decisions/ (docs/DECISIONS.md is the index).\n")
     f["CLAUDE.md"] = (f"# {name}\n\n@.hyperbeam/RULES.md\n\n{about}\n\n## How it works now\n- Setup: `hyperbeam {name} install`. Run: {cmds[1]}. Test: `hyperbeam {name} test` (in the lab).\n"
                       f"- Version, update and help are built in from the first commit: `hyperbeam {name} version|update|help`"
-                      + (f" and `{name} version|update|install|help` itself.\n" if kind == "cli" else "; the app answers `/version`.\n") + "\n## Exceptions to hyperbeam rules\n(none)\n")
+                      + (f" and `{name} version|update|install|help` itself.\n" if py else "; the app answers `/version`.\n") + "\n## Exceptions to hyperbeam rules\n(none)\n")
     f["docs/DECISIONS.md"] = "# Design decisions\n\nGenerated by `hyperbeam tool decisions index` from the records in `docs/decisions/`; never edit this file by hand.\n"
     f[f"docs/decisions/{today}-created.md"] = (f"---\nid: {today}-created\nstatus: implemented\nprs: []\ntopic: setup\n---\n# Created with `hyperbeam new --{kind}`\n\n- **Decision:** start from the standard skeleton: version, help, update and install are built in from the first commit.\n"
                               "- **Why:** prototypes that become projects need them, and adding them later never happens.\n- **Rejected:** a blank folder.\n")
-    if kind == "cli":
+    if py:
         f["pyproject.toml"] = (f'[project]\nname = "{name}"\nversion = "0.1.0"\ndescription = "{about}"\nrequires-python = ">=3.11"\ndependencies = []\n\n[project.scripts]\n{name} = "{pkg}.cli:main"\n\n'
                                f'[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n\n[tool.hatch.build.targets.wheel]\npackages = ["src/{pkg}"]\n\n[dependency-groups]\ndev = ["pytest"]\n')
         f[f"src/{pkg}/__init__.py"] = f'try:\n    from importlib.metadata import version as _v\n    __version__ = _v("{name}")\nexcept Exception:\n    __version__ = "0.1.0"\n'
@@ -35,10 +81,13 @@ def new_files(name, kind, about, port):
                                   'def update():\n    rc = subprocess.call(["git", "-C", str(REPO), "pull", "--ff-only"])\n    return rc or install()\n\n\n'
                                   'def main(argv=None):\n    ap = argparse.ArgumentParser(prog="' + name + '", description=__doc__)\n    ap.add_argument("--version", action="version", version=__version__)\n'
                                   '    sub = ap.add_subparsers(dest="cmd")\n    sub.add_parser("version", help="print the version")\n    sub.add_parser("update", help="pull the latest and reinstall")\n    sub.add_parser("install", help="install the command")\n'
-                                  '    sub.add_parser("help", help="this list")\n    a = ap.parse_args(argv)\n    if a.cmd == "version":\n        print(__version__)\n    elif a.cmd == "update":\n        return update()\n'
-                                  '    elif a.cmd == "install":\n        return install()\n    else:\n        ap.print_help()\n    return 0\n\n\nif __name__ == "__main__":\n    sys.exit(main())\n')
+                                  '    sub.add_parser("help", help="this list")\n' + (PYWEB_ARGS.replace("PORT", str(port)) if kind == "pyweb" else "") + '    a = ap.parse_args(argv)\n    if a.cmd == "version":\n        print(__version__)\n    elif a.cmd == "update":\n        return update()\n'
+                                  '    elif a.cmd == "install":\n        return install()\n' + (PYWEB_RUN if kind == "pyweb" else "") + '    else:\n        ap.print_help()\n    return 0\n\n\nif __name__ == "__main__":\n    sys.exit(main())\n')
         f["tests/test_cli.py"] = f'from {pkg}.cli import main\nfrom {pkg} import __version__\n\n\ndef test_version(capsys):\n    assert main(["version"]) == 0\n    assert __version__ in capsys.readouterr().out\n\n\ndef test_help(capsys):\n    assert main(["help"]) == 0\n    assert "update" in capsys.readouterr().out\n'
-    else:
+    if kind == "pyweb":
+        f[f"src/{pkg}/web.py"] = PYWEB_WEB.replace("NAME", name)
+        f["tests/test_web.py"] = PYWEB_TEST.replace("PKG", pkg)
+    if kind == "web":
         f["package.json"] = json.dumps({"name": name, "version": "0.1.0", "description": about, "main": "server.js", "scripts": {
             "dev": "node server.js", "test": "node --test", "version": "node -p \"require('./package.json').version\"", "update": "git pull --ff-only && npm install",
             "install-deps": "npm install", "help": "node server.js --help"}}, indent=2) + "\n"
@@ -60,9 +109,9 @@ def cmd_new(a):
     path = ROOT / name
     if path.exists() or (MANIFESTS / f"{name}.toml").exists():
         sys.exit(f"hyperbeam new: {name} already exists ({home_rel(path)})")
-    kind = "web" if a.web else "cli"
+    kind = "web" if a.web else "pyweb" if getattr(a, "py_web", False) else "cli"
     about = a.about or "(one line: what it is)"
-    port = free_port() if kind == "web" else None
+    port = free_port() if kind != "cli" else None
     for rel, text in new_files(name, kind, about, port).items():
         f = path / rel
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -73,10 +122,12 @@ def cmd_new(a):
     trust_folder(path)
     subprocess.run(["git", "-c", "user.name=" + (git_out(path, "config", "user.name") or "hyperbeam"), "-c", "user.email=" + (git_out(path, "config", "user.email") or "noreply@hyperbeam.invalid"),
                     "commit", "-q", "-m", f"Initial commit (hyperbeam new --{kind}): version, help, update and install built in"], cwd=path, check=True, capture_output=True)
-    man = f'path = "{home_rel(path)}"\n' + (f"port = {port}\n\n[[service]]\nname = \"dev\"\ncmd = \"npm run dev\"\n" if kind == "web" else "")
     MANIFESTS.mkdir(parents=True, exist_ok=True)
-    (MANIFESTS / f"{name}.toml").write_text(man)
+    (MANIFESTS / f"{name}.toml").write_text(new_manifest(name, kind, home_rel(path), port))
     print(f"created {home_rel(path)} ({kind}): README, CLAUDE.md, docs/decisions/, manifest, a first commit; `hyperbeam {name} version|help|update|install|test` all work")
+    if port:
+        print(f"port {port}: dashbeam lists it under Projects as soon as it runs; phone link: `tailscale serve --bg --https={port + 5300} http://127.0.0.1:{port}` (plus a LINKS entry in dashbeam)")
+    new_github(name, path, getattr(a, "github", None))
     if MANIFESTS == HERE / "projects" and (HERE / ".git").exists():      # manifests are committed straight to hyperbeam's main
         subprocess.run(["git", "-C", str(HERE), "add", str(MANIFESTS / f"{name}.toml")], capture_output=True)
         c = subprocess.run(["git", "-C", str(HERE), "commit", "-q", "-m", f"Add {name} manifest", "--", str(MANIFESTS / f"{name}.toml")], capture_output=True, text=True)
