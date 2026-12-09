@@ -123,7 +123,18 @@ def pace_spare_wanted(five, week, st, now):
 
 
 def pace_say_default(text):
-    subprocess.run(["dashbeam", "say", text], capture_output=True, text=True, timeout=60)
+    r = subprocess.run(["dashbeam", "say", text], capture_output=True, text=True, timeout=60)
+    if r.returncode:
+        raise RuntimeError(f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}")
+
+
+def pace_say_week(text, key, st, say):
+    """Tell Andy the week message; `week_said` = the day's key once it worked, so a failed `say` is tried again at the next run."""
+    try:
+        say(pace_plain(text))
+        st["week_said"] = key
+    except Exception as e:
+        listen_log(f"pace: dashbeam say failed (retried next run): {e}")
 
 
 def pace_plain(msg):
@@ -157,6 +168,10 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
     for kind, key, text in msgs:
         sent = st.get(kind) == key
         out(f"pace: {kind}: " + ("already sent for this day" if sent else text))
+        if kind == "week" and sent and not dry and st.get("week_said") != key:
+            pace_say_week(text, key, st, say)             # the paste landed earlier, the message to Andy did not: try again
+            if state is None:
+                pace_save(st)
         if dry or sent:
             continue
         if paste is None:
@@ -173,10 +188,7 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
         if kind == "spare":
             st["spare_info"] = [now, five["used"], five["left"], five["resets"]]
         if kind == "week":
-            try:
-                say(pace_plain(text))
-            except Exception as e:
-                listen_log(f"pace: dashbeam say failed: {e}")
+            pace_say_week(text, key, st, say)
         listen_log(f"pace: sent {kind}")
         if state is None:
             pace_save(st)

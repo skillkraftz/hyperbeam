@@ -88,6 +88,14 @@ class Listen(unittest.TestCase):
         self.assertEqual(st["comments"], [1, 5])
         self.assertEqual(st["memos"], [])                    # nothing delivered: no pane
 
+    def test_a_waiting_queue_is_logged_once_per_wait(self):
+        logs = []
+        with mock.patch.object(hb, "listen_pane", return_value=None), mock.patch.object(hb, "listen_log", logs.append):
+            hb.listen_once(memos_file=self.memos, comments_fn=self.comments)
+            hb.listen_once(memos_file=self.memos, comments_fn=self.comments)
+        self.assertEqual(len([l for l in logs if "waiting" in l]), 1)
+        self.assertIn("not there", [l for l in logs if "waiting" in l][0])
+
     def test_delivery_only_when_ready(self):
         sock = f"hbl{os.getpid()}"
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY", "TMUX")}

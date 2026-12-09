@@ -1,5 +1,5 @@
-# hyperbeam, part 'listen': `hyperbeam listen`, the phone's queue (~/manager/queue.jsonl; memos.md until it exists) and comments on planbeam (Vikunja) tickets are pasted into the second
-# manager pane (the one Andy talks to), when its Claude is idle with an empty input box (decision 2026-12-04-listener). Runs in the namespace of the `hyperbeam` script: no imports of its own.
+# hyperbeam, part 'listen': `hyperbeam listen`, the phone's queue (~/manager/queue.jsonl; memos.md until it exists) and comments on planbeam (Vikunja) tickets are pasted into the manager's
+# main pane (`listen_target`; "second" = a second Claude pane), when its Claude is idle with an empty input box (decision 2026-12-04-listener). Runs in the namespace of the `hyperbeam` script: no imports of its own.
 LISTEN_POLL = 30
 LISTEN_ITEM_MAX = 1500
 LISTEN_WEB = "https://xps-1.tail9babd7.ts.net:10000"
@@ -17,7 +17,7 @@ def listen_load():
         d = json.loads(listen_state_file().read_text())
     except Exception:
         d = {}
-    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0}
+    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0, **({"waiting_logged": True} if d.get("waiting_logged") else {})}
 
 
 def listen_save(d):
@@ -208,7 +208,12 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
         return True
     pane = listen_pane()
     if not pane or not pane_ready(pane):
+        if not state.get("waiting_logged"):          # one line per wait, so a stuck queue does not look like an empty one
+            state["waiting_logged"] = True
+            listen_save(state)
+            listen_log(f"{len(queue)} queue items, {len(memos)} memos, {len(comments)} comments waiting: the manager pane is " + ("busy or has typing in it" if pane else "not there"))
         return False                 # no manager pane, or busy / typing: next poll
+    state.pop("waiting_logged", None)
     paste_to(pane, msg)
     state["memos"] += [h for h, _ in memos]
     state["comments"] += [c["id"] for c in comments]
@@ -223,16 +228,19 @@ def cmd_listen(a):
     """hyperbeam listen [--once] [--dry-run] [--install]: poll memos.md and planbeam every 30 s and paste what is new into the second manager."""
     if a.install:
         return listen_install()
-    if a.once or a.dry_run:
-        listen_once(a.dry_run)
+    if a.dry_run:
+        listen_once(True)
         return 0
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     lock = open(DATA_DIR / "listen.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        print("hyperbeam listen: already running")
+        print("hyperbeam listen: already running (the service; --dry-run shows what is waiting)")
         return 1
+    if a.once:                                       # the same lock as the service: two deliveries of one item cannot happen
+        listen_once()
+        return 0
     listen_log("started")
     usage_at = 0
     while True:

@@ -172,6 +172,31 @@ class Workers(unittest.TestCase):
         kills = [a for a in self.calls if a[0] == "kill-session"]
         self.assertEqual(kills, [("kill-session", "-t", "=claude-proj")])
 
+    def test_close_refuses_a_worker_that_works_or_has_no_report_unless_forced(self):
+        self.sessions.add("claude-proj")
+        for st in ("working", "finished"):
+            with mock.patch.object(hb, "worker_state", return_value=(st, "", {"time": time.time()})):
+                with self.assertRaises(SystemExit) as e:
+                    hb.cmd_close(types.SimpleNamespace(name="proj"))
+                self.assertIn("close --force", str(e.exception))
+        self.assertFalse([a for a in self.calls if a[0] == "kill-session"])
+        with mock.patch.object(hb, "worker_state", return_value=("working", "", {"time": time.time()})):
+            hb.cmd_close(types.SimpleNamespace(name="proj", force=True))
+        self.assertTrue([a for a in self.calls if a[0] == "kill-session"])
+
+    def test_send_keeps_what_the_hooks_wrote_to_started_json(self):
+        self.sessions.add("claude-proj")
+        wd = hb.worker_dir("proj")
+        (wd / "started.json").write_text(json.dumps({"time": 1, "reported": 5}))
+        stale = {"time": 1}
+        f = self.tmp / "fb.txt"
+        f.write_text("more please")
+        with mock.patch.object(hb, "worker_state", return_value=("finished", "", stale)), mock.patch.object(hb.time, "sleep"):
+            hb.cmd_send(types.SimpleNamespace(name="proj", file=str(f)))
+        rec = json.loads((wd / "started.json").read_text())
+        self.assertEqual(rec["reported"], 5)
+        self.assertIn("sent", rec)
+
     def test_close_leaves_a_session_that_is_not_a_worker(self):
         self.sessions.add("claude-proj")
         self.is_worker = False
@@ -517,7 +542,7 @@ class Tidy(unittest.TestCase):
     def close(self):
         with mock.patch.object(hb, "session_exists", lambda s: True), mock.patch.object(hb, "project_dir", lambda n: self.work / "pd"), \
                 mock.patch.object(hb, "tmux", lambda *a, check=True: types.SimpleNamespace(stdout="HB_WORKER=1\n", returncode=0)), redirect_stdout(io.StringIO()) as out:
-            hb.cmd_close(types.SimpleNamespace(name="r"))
+            hb.cmd_close(types.SimpleNamespace(name="r", force=True))   # these tests are about the worktrees, not the worker state
         return out.getvalue()
 
     def test_close_force_removes_the_workers_merged_worktree_with_untracked_files(self):

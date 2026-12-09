@@ -139,6 +139,26 @@ class Pace(unittest.TestCase):
         self.run_pace(self.wk(80, 0.5, t=NOW + 24 * H), st, now=NOW + 24 * H)
         self.assertEqual((len(self.pasted), len(self.said)), (1, 1))
 
+    def test_a_failed_say_is_retried_at_the_next_run_without_pasting_again(self):
+        def bad(_):
+            raise RuntimeError("exit 1")
+        self.pasted, self.out = [], []
+        st = {}
+        with mock.patch.object(hb, "listen_log", lambda m: self.out.append("LOG " + m)):
+            hb.pace_run(now=NOW, rl=self.wk(72, 0.5), state=st, paste=lambda t: self.pasted.append(t) or True, say=bad, out=lambda s: None)
+        self.assertEqual(len(self.pasted), 1)
+        self.assertNotIn("week_said", st)
+        self.assertTrue(any("say failed" in o for o in self.out))
+        _, st = self.run_pace(self.wk(72, 0.5), st)
+        self.assertEqual((self.pasted, len(self.said)), ([], 1))                     # said now, not pasted twice
+        self.run_pace(self.wk(72, 0.5), st)
+        self.assertEqual(self.said, [])
+
+    def test_dashbeam_say_with_a_bad_exit_raises(self):
+        with mock.patch.object(hb.subprocess, "run", return_value=mock.Mock(returncode=1, stderr="no", stdout="")):
+            with self.assertRaises(RuntimeError):
+                hb.pace_say_default("x")
+
     def test_shift_stop_rule(self):
         with mock.patch.object(hb, "rate_limits", return_value=self.wk(40, 0.5, five=(85, 60), t=time.time())):
             self.assertFalse(hb.usage_over())                        # 85% of the window no longer stops

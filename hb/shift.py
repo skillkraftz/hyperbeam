@@ -155,9 +155,23 @@ def shift_records(days=2, now=None):
     return out
 
 
+def shift_end_time(rec):
+    """The timestamp of the first `until` (HH:MM) after the record's start, plus an hour of slack (the stop timer and the usage stop come at `until`)."""
+    try:
+        h, m = (int(x) for x in rec["until"].split(":"))
+        t = time.localtime(rec["started"])
+        end = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, h, m, 0, 0, 0, -1))
+        if end <= rec["started"]:
+            end += 86400
+        return end + 3600
+    except (KeyError, ValueError, AttributeError):
+        return rec.get("started", 0) + 86400
+
+
 def shift_running(now=None):
-    """The record of the shift that is running (started, not stopped), or None."""
-    run_ = [r for _, r in shift_records(now=now) if not r.get("stopped")]
+    """The record of the shift that is running (started, not stopped, its end time not long past), or None. A stop timer that never fired (laptop asleep) must not block the next start."""
+    now = now or time.time()
+    run_ = [r for _, r in shift_records(now=now) if not r.get("stopped") and now < shift_end_time(r)]
     return run_[-1] if run_ else None
 
 
