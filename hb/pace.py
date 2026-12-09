@@ -1,15 +1,14 @@
 # hyperbeam, part 'pace': `hyperbeam pace [--dry|--install]`, run by a user timer every 15 min. Reads rate-limits.json (the status line's rate_limits): tells the manager pane when the
-# 5-hour window will end with spare usage (pull work forward), and warns (manager pane + one dashbeam message a day) when the week is over budget. No imports of its own.
+# week is 5+ points under its line (elapsed share of the week since the reset; pull work forward), and warns (manager pane + one dashbeam message a day) when it is 10+ over. No imports of its own.
 PACE_UNIT = "hyperbeam-pace"
 PACE_STALE = 2 * 3600          # rate-limits.json older than this: do nothing
-PACE_SPARE_BELOW = 60          # projected use at the reset below this = spare, at any time in the window
-PACE_SPARE_LATE_WITHIN = 90 * 60   # ... and in the last 90 min, below PACE_SPARE_LATE_BELOW
-PACE_SPARE_LATE_BELOW = 85
-PACE_REPEAT = 45 * 60          # no second spare nudge sooner than this ...
-PACE_REPEAT_RISE = 10          # ... unless usage rose by this many points since the last one
-PACE_REPEAT_LEFT = 60 * 60     # ... or the window went under this many seconds left since the last one
+PACE_REPEAT = 45 * 60          # no second spare nudge sooner than this
+PACE_SPARE_MIN = 5             # points under the weekly line that make a spare nudge
+PACE_LAST_HOURS = 48           # in the last 48 h before the weekly reset any spare is "use it"
+PACE_FIVE_FULL = 95            # a 5-hour window this full is about to block: no nudge
+PACE_WINDOW_WEEK = 12.5        # a full 5-hour window is about 12-13% of the week (measured 12-09)
 PACE_AUDIT_DAYS = 3
-PACE_WEEK_MARGIN = 10          # points over the straight-line weekly budget that still count as on budget
+PACE_WEEK_OVER = 10            # used >= line + 10 is over: slow down (not in the last 48 h: any spare is "use it"); used <= line + 3 counts as under budget (the manager's rule) (the shift stops too)
 
 
 def pace_state_file():
@@ -34,20 +33,21 @@ def pace_when(t):
 
 
 def pace_week(sd, now):
-    """The week's numbers: {used, budget, resets, runs_out (time or None), over} or None when there is no live week window."""
+    """The weekly line: {used, line (elapsed share of the week x 100), spare (points), resets, last (in the last 48 h), over (used >= line + 10)} or None without a live week window."""
     if not sd or not sd.get("resets_at") or sd["resets_at"] <= now:
         return None
     week = 7 * 86400
     used, resets = float(sd.get("used_percentage") or 0), sd["resets_at"]
-    el = min(1.0, max(0.0, (now - (resets - week)) / week))
-    budget = el * 100 + PACE_WEEK_MARGIN
-    runs_out = None
-    if used >= 100:
-        runs_out = now
-    elif el >= 0.05 and used > 0:      # earlier than ~8 h into the week a straight line says nothing
-        t = now + (100 - used) / (used / (el * week))
-        runs_out = t if t < resets else None
-    return {"used": used, "budget": budget, "resets": resets, "runs_out": runs_out, "over": used > budget or runs_out is not None}
+    line = min(1.0, max(0.0, (now - (resets - week)) / week)) * 100
+    last = resets - now <= PACE_LAST_HOURS * 3600
+    spare = max(0.0, (100 if last else line) - used)
+    return {"used": used, "line": line, "spare": spare, "resets": resets, "last": last, "over": not last and used >= line + PACE_WEEK_OVER}
+
+
+def pace_week_over(rl, now=None):
+    """Is the week over the line by 10+ points (used by the shift's usage stop)? False without data."""
+    w = pace_week((rl or {}).get("seven_day"), now or time.time())
+    return bool(w and w["over"])
 
 
 def pace_five(fh, now):
@@ -87,15 +87,15 @@ def pace_decide(rl, now, st):
     five, week = pace_five(rl.get("five_hour"), now), pace_week(rl.get("seven_day"), now)
     msgs = []
     if week and week["over"]:
-        run = f"at this rate it runs out ~{pace_when(week['runs_out'])}" if week["runs_out"] else f"above this week's budget of {round(week['budget'])}%"
         key = time.strftime("%F", time.localtime(now))
-        msgs.append(("week", key, f"[pace] week: {round(week['used'])}% used, resets {pace_when(week['resets'])}, {run}. Slow down: no spare pulls; night shift only the top items."))
-    elif pace_spare_wanted(five, st, now):
+        msgs.append(("week", key, f"[pace] week: {round(week['used'])}% used, line {round(week['line'])}%, resets {pace_when(week['resets'])}, over the line by {round(week['used'] - week['line'])} points. "
+                     "Slow down: only small fixes and docs, no spare pulls."))
+    elif pace_spare_wanted(five, week, st, now):
         un = pace_unaudited(now)
         aud = f"read-only audits of projects not audited in {PACE_AUDIT_DAYS}+ days ({', '.join(un)})" if un else f"nothing is overdue for an audit ({PACE_AUDIT_DAYS}+ days)"
         msgs.append(("spare", str(now),
-                     f"[pace] 5-hour window: {round(five['used'])}% used, {round(five['left'] / 60)} min left, ~{round(five['spare'])}% spare (projected {round(five['projected'])}% at the reset). "
-                     f"Pull: ~/manager/night.md open items first, then {aud}."))
+                     f"[pace] week {round(week['used'])}% used, line {round(week['line'])}%: ~{round(week['spare'])} points spare ≈ {week['spare'] / PACE_WINDOW_WEEK:.0f} full windows"
+                     f"{' (reset in under 48 h)' if week['last'] else ''}; reset {pace_when(week['resets'])}. Pull: ~/manager/night.md open items first, then {aud}."))
     return False, five, week, msgs
 
 
@@ -112,17 +112,14 @@ def pace_unaudited(now, days=PACE_AUDIT_DAYS):
     return [n for n in load_manifests() if sanitize(n) not in recent]
 
 
-def pace_spare_wanted(five, st, now):
-    """Is a spare nudge due: spare enough, and not a repeat of the last one (45 min) unless the picture changed (usage +10 points, or under 60 min left now and not then)?"""
-    if not five or not (five["projected"] < PACE_SPARE_BELOW or (five["left"] <= PACE_SPARE_LATE_WITHIN and five["projected"] < PACE_SPARE_LATE_BELOW)):
+def pace_spare_wanted(five, week, st, now):
+    """Is a spare nudge due: the week 5+ points under its line (or spare in the last 48 h), the 5-hour window not nearly full, and 45 min since the last nudge?"""
+    if not week or week["over"] or not (week["spare"] >= PACE_SPARE_MIN or (week["last"] and week["spare"] > 0)):
+        return False
+    if five and five["used"] >= PACE_FIVE_FULL:
         return False
     last = st.get("spare_info")
-    if not last:
-        return True
-    t, used, left, resets = last
-    if abs(resets - five["resets"]) >= 60:      # another window
-        return now - t >= PACE_REPEAT
-    return now - t >= PACE_REPEAT or five["used"] >= used + PACE_REPEAT_RISE or (five["left"] < PACE_REPEAT_LEFT <= left)
+    return not last or now - last[0] >= PACE_REPEAT
 
 
 def pace_say_default(text):
@@ -131,7 +128,7 @@ def pace_say_default(text):
 
 def pace_plain(msg):
     """The week message in plain words for Andy."""
-    return "Usage this week: " + msg.split("week: ", 1)[1].replace("at this rate", "at this pace").replace(" Slow down: no spare pulls; night shift only the top items.", " I will slow down: no spare work, night shift only the top items.")
+    return "Usage this week: " + msg.split("week: ", 1)[1].replace(" Slow down: only small fixes and docs, no spare pulls.", " I will slow down: only small fixes and docs.")
 
 
 def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_default, out=print):
@@ -152,10 +149,9 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
                 pace_save(st)
         return []
     if five:
-        out(f"pace: 5h {five['used']:.0f}% used, {five['left'] / 60:.0f} min left, projected {five['projected']:.0f}% at the reset")
+        out(f"pace: 5h {five['used']:.0f}% used, {five['left'] / 60:.0f} min left")
     if week:
-        out(f"pace: week {week['used']:.0f}% used, budget {week['budget']:.0f}%, " + (f"runs out ~{pace_when(week['runs_out'])}" if week["runs_out"] else "does not run out") + f", resets {pace_when(week['resets'])}"
-            + (" -> OVER" if week["over"] else " -> on budget"))
+        out(f"pace: week {week['used']:.0f}% used, line {week['line']:.0f}%, resets {pace_when(week['resets'])}" + (" -> OVER" if week["over"] else f" -> {week['spare']:.0f} points spare"))
     if not msgs:
         out("pace: nothing to send")
     for kind, key, text in msgs:

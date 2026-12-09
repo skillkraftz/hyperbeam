@@ -158,10 +158,12 @@ class Shift(unittest.TestCase):
         with mock.patch.object(hb, "rate_limits", return_value={"five_hour": {"used_percentage": 70}}):
             self.assertFalse(hb.shift_usage_check(spawned.append))
         with mock.patch.object(hb, "rate_limits", return_value={"five_hour": {"used_percentage": 85}}):
+            self.assertFalse(hb.shift_usage_check(spawned.append))     # 85% of the window no longer stops
+        with mock.patch.object(hb, "rate_limits", return_value={"five_hour": {"used_percentage": 95}}):
             self.assertTrue(hb.shift_usage_check(spawned.append))
-        self.assertEqual(spawned[0][1:], ["shift", "stop", "night", "--why", "usage 85%"])
+        self.assertEqual(spawned[0][1:], ["shift", "stop", "night", "--why", "usage"])
         with mock.patch.object(hb, "shift_paste", return_value="%1"):
-            hb.shift_stop("night", "usage 85%", say=lambda *_: None)
+            hb.shift_stop("night", "usage", say=lambda *_: None)
         with mock.patch.object(hb, "rate_limits", return_value={"five_hour": {"used_percentage": 99}}):
             self.assertFalse(hb.shift_usage_check(spawned.append))     # nothing running
 

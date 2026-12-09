@@ -280,18 +280,20 @@ def shift_stop_retry(say=lambda *_: None):
 
 
 def usage_over(limit=None):
-    p = ((rate_limits() or {}).get("five_hour") or {}).get("used_percentage")
-    return p is not None and p >= (limit if limit is not None else cfg_get("shift_stop_usage"))
+    """The 5-hour window is at `limit` (shift_stop_usage, 95: about to block) or the week is over its line by 10+ points."""
+    rl = rate_limits()
+    p = ((rl or {}).get("five_hour") or {}).get("used_percentage")
+    return (p is not None and p >= (limit if limit is not None else cfg_get("shift_stop_usage"))) or pace_week_over(rl)
 
 
 def shift_usage_check(spawn=None):
-    """Called by listen every SHIFT_USAGE_EVERY seconds: a running shift at five_hour >= shift_stop_usage (85) is stopped by a detached `hyperbeam shift stop`
+    """Called by listen every SHIFT_USAGE_EVERY seconds: a running shift at five_hour >= shift_stop_usage (95) or with the week 10+ points over its line is stopped by a detached `hyperbeam shift stop`
     (it waits for an idle pane; listen goes on polling). -> True if a stop was started."""
     rec = shift_running()
     if not rec or not usage_over():
         return False
     (spawn or (lambda argv: subprocess.Popen(argv, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)))(
-        [str(HERE / "hyperbeam"), "shift", "stop", rec["shift"], "--why", f"usage {cfg_get('shift_stop_usage')}%"])
+        [str(HERE / "hyperbeam"), "shift", "stop", rec["shift"], "--why", "usage"])
     return True
 
 

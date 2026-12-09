@@ -12,4 +12,4 @@ listen_projects = ["Life", "Plans"]
 # The manager's own shifts (HH:MM-HH:MM; `hyperbeam shift install` writes the timers from these, run it again after a change), and the five_hour usage % that stops a shift.
 shift_afternoon = "12:30-17:30"
 shift_night = "02:00-06:00"
-shift_stop_usage = 85
+shift_stop_usage = 95

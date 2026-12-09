@@ -221,7 +221,7 @@ def main():
     nt.add_argument("--why", default="")
     nt.add_argument("--dry-run", action="store_true")
     nt.set_defaults(f=cmd_night)
-    pc = sub.add_parser("pace", help="usage pacing: spare 5-hour usage and the weekly budget, checked every 15 min by a timer (--dry, --install)")
+    pc = sub.add_parser("pace", help="usage pacing: spare weekly usage and the weekly line, checked every 15 min by a timer (--dry, --install)")
     pc.add_argument("--dry", action="store_true", help="print the decision and numbers, send nothing")
     pc.add_argument("--install", action="store_true", help="write and enable the 30-minute timer")
     pc.set_defaults(f=cmd_pace)

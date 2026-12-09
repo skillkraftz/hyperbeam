@@ -1,6 +1,7 @@
 ---
 id: 2026-12-09-pace-early-nudges
-status: implemented
+status: superseded
+collapsed_into: 2026-12-09-pace-by-the-week
 topic: usage
 prs: []
 supersedes: []

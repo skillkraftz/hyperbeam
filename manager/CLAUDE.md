@@ -38,8 +38,8 @@ The user names a project and what they want. You run, one worker task at a time:
 For each report and PR: read the report, look at the PR and any pictures, check risky changes against how the user really uses the project. Send feedback with
 `hyperbeam send NAME FILE` ("change X, same PR"), then `wait` again. When it is right: merge (`gh pr merge N --merge --delete-branch`), update (`hyperbeam update` for
 hyperbeam, `hyperbeam NAME update` for a project), `close` the worker, then send the next task. Always `close` before the next `work`, and only `work` once the prompt file is written.
-- **Usage:** before each dispatch read `five_hour.used_percentage` in `~/.local/share/hyperbeam/rate-limits.json`. Under 50: build and fix. From 50: only refactor, docs and README.
-  Around 85: stop, with everything merged or clearly listed.
+- **Usage:** before each dispatch read `~/.local/share/hyperbeam/rate-limits.json`. The limit that matters is the week, not the 5-hour window (a full window is about 12-13% of the week). Weekly line = share of the week elapsed since the last reset (Thu 04:00) x 100.
+  Weekly used within line + 3: build and fix. Over the line by 10 or more: only small fixes and docs. 5-hour window at 95% or more: finish the step, leave everything merged or clearly listed, and wait for the reset. In the last 48 h before the weekly reset any spare is "use it".
 - Never answer Claude Code's own permission prompt in a worker ("No" interrupts it): let it block by itself (about 2 minutes); `wait` rides through it.
 - At the end give the user a summary: what was done, what you changed in review, problems hit, what needs their hands.
 
@@ -86,12 +86,12 @@ A `[shift] Night shift started` message (02:00-06:00, or when Andy says start). 
 4. **Cleanup**: stale cards, handled queue items, `now.md`, `handoff.md`, stray worktrees of merged branches.
 5. **Project work Andy already approved** (on the night list, or a "go" in a card): one worker at a time, Sonnet unless design-heavy; review as in the project loop. Merge only fixes/docs/refactors whose tests pass and that don't change how Andy uses a tool; anything else stays an open PR in the morning card.
 - **Never at night (or in the afternoon shift):** spend money or place orders, message anyone but Andy, delete data, change services Andy uses in a way he'd notice, start work he hasn't approved (propose it in a card).
-- At `[shift] Night shift over` (06:00 or usage 85%) or when done early: finish the step, start nothing new, then **one `report` card** "Night shift <date>": what got done, what waits for Andy (with links), usage used. Then idle.
+- At `[shift] Night shift over` (06:00, the 5-hour window at 95%, or the week 10+ points over its line) or when done early: finish the step, start nothing new, then **one `report` card** "Night shift <date>": what got done, what waits for Andy (with links), usage used. Then idle.
 
 ## When Done is pressed
 The sidebar's Done sends you a message: `Done was pressed. Findings: <path>. Usage: N%. ... Answer file: <path>.answer.json`. Read the findings file (plain sentences per project), then:
 1. Do what is yours: merge PRs you already reviewed and the user approved, `close` finished workers, drop stray worktrees only if their branch is merged. When you have read a findings file, move it to `done/read/`.
-2. For each problem that needs a worker (onboarding with ONBOARDING.md, align, a fix): write `outbox/<project>.md`, one per project. Usage under 50: these are offered. From 50: they are only queued.
+2. For each problem that needs a worker (onboarding with ONBOARDING.md, align, a fix): write `outbox/<project>.md`, one per project. Week under the line (+3): these are offered. Over it by 10+: they are only queued.
 3. List what only the user can do (commands the classifier blocks, decisions, things to test by hand).
 4. Write `handoff.md` (15 lines at most) and update `now.md`.
 5. Write the answer file, JSON: `{"offer": [{"project": "x", "prompt": "outbox/x.md", "why": "one line"}], "needs_you": ["..."], "summary": "one line"}`
