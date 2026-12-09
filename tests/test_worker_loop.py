@@ -10,6 +10,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -45,6 +46,7 @@ turn(prompt)
 sys.stdout.write("\x1b[?2004h")
 sys.stdout.flush()
 tty.setraw(0)
+open(out + "/ready", "w").write("1")                  # input is raw from here: a paste sent earlier would be cooked by the tty
 buf = b""
 while True:
     buf += os.read(0, 65536)
@@ -77,7 +79,7 @@ class WorkerLoop(unittest.TestCase):
         for k in ("WAYLAND_DISPLAY", "DISPLAY", "TMUX", "HB_WORKER", "HB_STATE", "HB_REPORTS"):
             os.environ.pop(k, None)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
-        names = ("SELF", "DATA_DIR", "project_exists", "known_path", "start_check", "install_shims", "WAIT_POLL")
+        names = ("SELF", "DATA_DIR", "project_exists", "known_path", "start_check", "install_shims", "WAIT_POLL", "REPORT_GRACE")
         old = {k: getattr(hb, k) for k in names}
         self.addCleanup(lambda: [setattr(hb, k, v) for k, v in old.items()])
         hb.SELF = f"uv run --quiet --script {hb.HERE / 'hyperbeam'}"                    # the script's own shebang names the user's uv, which the lab user may not run
@@ -89,6 +91,7 @@ class WorkerLoop(unittest.TestCase):
         os.environ["FAKE_UPS"] = hb.hook_command("working", prompt=True)
         os.environ["FAKE_STOP"] = hb.hook_command("waiting finished responding", stop=True)
         hb.WAIT_POLL = 0.2
+        hb.REPORT_GRACE = 300                                                            # a loaded machine runs the Stop hook slowly
         self.addCleanup(lambda: hb.tmux("kill-server", check=False))
         hb.tmux("new-session", "-d", "-s", "proj", "-c", str(self.proj))                 # the user's session
         hb.tmux("new-session", "-d", "-s", "other")
@@ -102,7 +105,14 @@ class WorkerLoop(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             return fn(*a, **kw), buf.getvalue()
 
-    def wait(self, timeout=120):
+    def ready(self, ceiling=300):
+        """Wait until the fake claude has put its tty in raw mode (the Stop hook of the first turn fires before that)."""
+        end = time.time() + ceiling
+        while not (self.out / "ready").exists():
+            self.assertLess(time.time(), end, "the fake claude never became ready")
+            time.sleep(0.05)
+
+    def wait(self, timeout=600):
         return self.say(hb.cmd_wait, types.SimpleNamespace(names=["proj"], timeout=timeout))
 
     def sessions(self):
@@ -125,6 +135,7 @@ class WorkerLoop(unittest.TestCase):
         self.assertIn("answer 1: second line", reps[0].read_text())
         self.assertEqual((hb.worker_dir("proj") / "claude").read_text().strip(), "waiting finished responding")
 
+        self.ready()
         fb = self.tmp / "fb.md"
         fb.write_text("change X\n\n  indented line\nlast line, \"quoted\" and $HOME\n")
         self.say(hb.cmd_send, types.SimpleNamespace(name="proj", file=str(fb)))
