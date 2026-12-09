@@ -10,6 +10,7 @@ The manager (the user's Opus conversation) sent you this task after the user sai
 - Don't `rm` with a glob (Claude Code's check stops it and asks): delete files by name, or overwrite them.
 - Follow RULES.md and this project's CLAUDE.md as in any session: a branch and a PR, the lab for tests, no merging unless the task says so.
 - Edit files with Edit/Write, not python/sed rewrites. Don't `sleep` to wait: a lab run blocks until it is done.
+- Start servers and other background commands with `hyperbeam bg NAME -- COMMAND...` (NAME is the project), never with `&` or `nohup`: `kill` is blocked for you, and `hyperbeam close` stops only what `bg` started (and servers listening on ports that your session started). Test servers belong in `hyperbeam lab run`, which stops them itself.
 - A flaky test: rerun it at most twice, then report it as flaky (with the section name) and carry on.
 - End with the usual final message: branch, PR URL, what changed, what you tested and how, what is untested, what the user should test. It is copied into your report.
 - `gh pr edit` can fail with a deprecated-projects error: change a PR body with `gh api -X PATCH repos/OWNER/REPO/pulls/N -f body=...` (or `--body-file` via `gh api ... -F body=@file`) instead of retrying.

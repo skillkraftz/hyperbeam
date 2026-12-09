@@ -33,6 +33,29 @@ def lab_copy_name(src):
     return name if src.name == name else f"{name}--{src.name}"
 
 
+def lab_path_deps(src, seen=None):
+    """Sibling folders a project needs, from the `path = "../name"` entries of [tool.uv.sources], transitively: [(name, real folder)]. Only ../name paths are
+    staged (next to the project's lab copy). The folder is looked for beside the project; for a worktree, beside the main checkout. A missing one is skipped."""
+    src, seen = Path(src), seen if seen is not None else {}
+    try:
+        srcs = tomllib.loads((src / "pyproject.toml").read_text()).get("tool", {}).get("uv", {}).get("sources", {})
+    except (OSError, ValueError):
+        return []
+    r = subprocess.run(["git", "-C", str(src), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+    main = Path(r.stdout.strip()).parent if r.returncode == 0 and r.stdout.strip() else src
+    for spec in srcs.values():
+        rel = spec.get("path") if isinstance(spec, dict) else None
+        parts = Path(rel).parts if rel and not Path(rel).is_absolute() else ()
+        if len(parts) < 2 or parts[0] != ".." or parts[1] in ("..", ".") or parts[1] in seen:
+            continue
+        real = next((b / parts[1] for b in (src.parent, main.parent) if (b / parts[1]).is_dir()), None)
+        if real is None:
+            continue
+        seen[parts[1]] = real.resolve()
+        lab_path_deps(real, seen)
+    return list(seen.items())
+
+
 def lab_log_run(project, cwd, cmd, why, seconds, rc, tail):
     """One JSON line per `lab run`, written by this script (hblab can't write there): the base for a later digest of repeated lab work."""
     rec = dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), project=project, cwd=str(cwd), command=cmd[0] if len(cmd) == 1 else shlex.join(cmd),
@@ -602,6 +625,15 @@ def cmd_lab(a):
     if sync.returncode:
         print(f"lab: copying {src} failed:\n{sync.stderr.strip()[-400:]}", file=sys.stderr)
         return 1
+    for dep, real in lab_path_deps(src):       # uv path dependencies (../dep) sit next to the project's copy, as they do on the machine
+        if real == src or dep == name:
+            continue
+        subprocess.run(lab_sudo("mkdir", "-p", "-m750", f"{LAB_HOME}/projects/{dep}"), stdin=subprocess.DEVNULL)
+        r = subprocess.run(["rsync", "-a", "--delete", "--include=.env.example", *ex, "-e", str(HERE / "lab/sudo-hblab"), f"{real}/", f"lab:{LAB_HOME}/projects/{dep}/"],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if r.returncode:
+            print(f"lab: copying the path dependency {real} failed:\n{r.stderr.strip()[-400:]}", file=sys.stderr)
+            return 1
     lab_ensure_shims()
     if (TOOLS_SRC).is_dir():                   # tools/ goes in with every run: `hyperbeam tool NAME` (or $HB_TOOLS/NAME/NAME) works in the lab
         subprocess.run(["rsync", "-a", "--delete", "-e", str(HERE / "lab/sudo-hblab"), f"{TOOLS_SRC}/", f"lab:{LAB_HOME}/tools/"], capture_output=True, stdin=subprocess.DEVNULL)
