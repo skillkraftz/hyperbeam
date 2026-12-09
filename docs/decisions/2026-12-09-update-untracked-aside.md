@@ -5,6 +5,8 @@ topic: update
 prs: []
 ---
 
+# update: untracked files aside
+
 ## Decision
 When `NAME update` (and Merge's local pull) fails only because untracked files would be overwritten by the incoming commits, hyperbeam moves those files to `<project data>/aside/YYYYMMDD-HHMMSS/<path>`, says which, and retries the pull once. Any other failure stops with the old message.
 
