@@ -289,6 +289,7 @@ def main():
     cl = sub.add_parser("close", help="the manager's: end a project's worker session (claude-NAME); never the user's session")
     cl.add_argument("name")
     cl.add_argument("--force", action="store_true", help="also when the worker is still working or has no report")
+    cl.add_argument("--dry-run", action="store_true", help="only print the processes close would stop (pid, name, port); touch nothing")
     cl.set_defaults(f=cmd_close)
     bg = sub.add_parser("bg", help="the worker's: run a command in the background (a test server) so `hyperbeam close NAME` can stop it: hyperbeam bg NAME -- COMMAND...")
     bg.add_argument("name")

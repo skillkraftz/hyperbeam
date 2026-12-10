@@ -155,6 +155,51 @@ class BgAndClose(unittest.TestCase):
         self.assertIsNone(other.poll())
         self.assertIsNone(quiet.poll())
 
+    def record_signals(self):
+        got = []
+        for name in ("kill", "killpg"):
+            p = mock.patch.object(os, name, lambda pid, sig, got=got: got.append(pid))
+            p.start()
+            self.addCleanup(p.stop)
+        return got
+
+    def test_close_never_signals_kernel_threads_pid1_or_the_users_own_tree(self):
+        got = self.record_signals()
+        with mock.patch.object(hb.time, "sleep"):
+            for roots in ({1}, {2}, {0}, {os.getppid()}):           # init, kthreadd, nothing, the caller's parent
+                hb.stop_worker_processes("proj", roots)
+        self.assertEqual([p for p in got if p < 300 or p in (os.getpid(), os.getppid())], [])
+
+    def test_close_refuses_pids_not_the_users_even_if_they_listen_under_a_root(self):
+        got = self.record_signals()
+        with mock.patch.object(hb, "pid_uid", lambda p: 0), mock.patch.object(hb.time, "sleep"):
+            pane = self.listener(via_shell=True)
+            self.port_of(pane)
+            hb.stop_worker_processes("proj", {pane.pid})
+        self.assertEqual(got, [])
+
+    def test_dry_run_prints_pid_comm_and_port_and_signals_nothing(self):
+        got = self.record_signals()
+        pane = self.listener(via_shell=True)
+        port = self.port_of(pane)
+        lines = []
+        n = hb.stop_worker_processes("proj", {pane.pid}, lines.append, dry_run=True)
+        self.assertEqual(got, [])
+        self.assertTrue(any(f"(port {port})" in l and l.startswith("would stop ") for l in lines), lines)
+        self.assertIsNone(pane.poll())
+
+    def test_stopped_line_names_pid_comm_and_port(self):
+        pane = self.listener(via_shell=True)
+        port = self.port_of(pane)
+        lines = []
+        hb.stop_worker_processes("proj", {pane.pid}, lines.append)
+        self.assertTrue(any(l.startswith("stopped ") and l.endswith(f"(port {port})") and "python" in l for l in lines), lines)
+
+    def test_listener_ports_reads_the_ports_of_a_listening_process(self):
+        pane = self.listener()
+        port = self.port_of(pane)
+        self.assertEqual(hb.listener_ports({pane.pid})[pane.pid], [port])
+
 
 if __name__ == "__main__":
     unittest.main()
