@@ -1,6 +1,7 @@
 # hyperbeam, part 'verbs': NAME VERB conventions, usage, shims, hb. Runs in the namespace of the `hyperbeam` script (see its loader): no imports of its own.
 # ---------- conventions: the same verbs in every project (install, update, test, version, help, restart) ----------
 VERBS = ("install", "update", "test", "version", "help", "restart")
+AUTO_LOCKS = ("uv.lock", "package-lock.json", "pnpm-lock.yaml", "Cargo.lock")
 LOCKFILES = ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "pyproject.toml", "requirements.txt", "Cargo.toml", "Cargo.lock")
 
 
@@ -142,9 +143,18 @@ def verb_update(name, path, say, since=None):
     if not (path / ".git").exists():
         say("not a git project: nothing to update")
         return 1
-    dirty = git_out(path, "status", "--porcelain", "--untracked-files=no").splitlines()
+    dirty = [l.strip()[2:].strip() for l in git_out(path, "status", "--porcelain", "--untracked-files=no").splitlines()]
+    if dirty and all(Path(f).name in AUTO_LOCKS for f in dirty):
+        stamp = time.strftime("%Y%m%d-%H%M%S")                # only lockfiles (uv sync rewrites them): keep a copy, restore, carry on
+        for f in dirty:
+            dest = project_dir(name, path) / "aside" / f"{f}.{stamp}"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path / f, dest)
+            subprocess.run(["git", "-C", str(path), "checkout", "-q", "--", f], capture_output=True)
+        say(f"set aside {len(dirty)} dirty lockfile{'s' * (len(dirty) != 1)} ({', '.join(dirty)}) to {project_dir(name, path) / 'aside'} and restored it")
+        dirty = [l.strip()[2:].strip() for l in git_out(path, "status", "--porcelain", "--untracked-files=no").splitlines()]
     if dirty:
-        say(f"refused: {len(dirty)} uncommitted change{'s' * (len(dirty) != 1)} ({', '.join(l[3:] for l in dirty[:3])}); commit or stash first")
+        say(f"refused: {len(dirty)} uncommitted change{'s' * (len(dirty) != 1)} ({', '.join(dirty[:3])}); commit or stash first")
         return 1
     git_fetch(path)
     base = default_branch(path)
@@ -179,6 +189,8 @@ def verb_update(name, path, say, since=None):
             if run_cmd_stream(cmd, path, say):
                 say("install failed")
                 return 1
+    if "uv.lock" in git_out(path, "status", "--porcelain", "--untracked-files=no"):
+        say(f"uv.lock is stale on {base}: needs a lock PR")
     if changed:
         if not restart_services(name, say):
             say("no service windows of hyperbeam's to restart" + (" (the project's own update restarts what it manages, e.g. a systemd service)" if own else ""))
