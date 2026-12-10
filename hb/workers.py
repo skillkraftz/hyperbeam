@@ -79,23 +79,51 @@ def background_count(name):
     return sum(int(n) for n in re.findall(r"(\d+) (?:shells?|monitors?|background)", m.group(0), re.I)) if m else 0
 
 
-BG_IDLE = 180                                            # seconds a pane with background shells must stay unchanged before the worker counts as done
+BG_IDLE = 180                                            # seconds without CPU (or a changing pane, for the extra signal) before background shells stop counting as work
+BG_PANE_BUSY = 60                                        # a pane that changed within this many seconds is still "working" (an extra signal, never the only one)
+
+
+def bg_procs(name):
+    """[(pid, starttime, cpu ticks, is_listener)] for the worker's background-shell processes: everything below its pane roots except the roots and Claude itself
+    (the roots' direct children). Ticks are utime+stime+cutime+cstime from /proc, so a parent whose children come and go still shows CPU."""
+    roots = {int(x) for x in tmux("list-panes", "-s", "-t", f"={worker_sess(name)}", "-F", "#{pane_pid}", check=False).stdout.split()}
+    table = proc_table()
+    claude = {p for p, v in table.items() if v[0] in roots}
+    cands = descendants(roots, table) - roots - claude
+    lis, out = listener_ports(cands), []
+    for p in sorted(cands):
+        try:
+            f = Path(f"/proc/{p}/stat").read_text().rsplit(")", 1)[1].split()
+            out.append((p, table[p][3], sum(int(x) for x in f[11:15]), p in lis))
+        except (OSError, IndexError, ValueError, KeyError):
+            pass
+    return out
 
 
 def background_idle(name):
-    """True when the pane (with background shells listed) has not changed for BG_IDLE seconds. A worker often ends its turn to wait for its own background test run:
-    Claude Code wakes it when that ends, so the shells alone do not mean done. The clock is in worker/bgidle.json (worker_state is polled by separate processes)."""
-    f = project_dir(name) / "worker" / "bgidle.json"
-    sig = hashlib.md5(pane_tail(f"={worker_sess(name)}:", 50).encode()).hexdigest()
+    """True when the worker's background shells need no more waiting for. A worker often ends its turn to wait for its own background test run (Claude Code wakes it when
+    that ends), and such a run writes to a file, not the pane: so work is judged by the processes. Working: a pane that changed within BG_PANE_BUSY seconds, or any
+    non-listening process whose CPU ticks grew within BG_IDLE seconds. Done: none left, or only listeners and processes without CPU for BG_IDLE seconds.
+    The clock is in worker/bgstate.json (worker_state is polled by separate processes)."""
+    f = project_dir(name) / "worker" / "bgstate.json"
     now = time.time()
     try:
         d = json.loads(f.read_text())
     except (OSError, ValueError):
         d = {}
-    if d.get("sig") != sig:
-        d = {"sig": sig, "since": now}
-        f.write_text(json.dumps(d))
-    return now - d["since"] >= BG_IDLE
+    sig = hashlib.md5(pane_tail(f"={worker_sess(name)}:", 50).encode()).hexdigest()
+    pane = d.get("pane") or {}
+    if pane.get("sig") != sig:
+        pane = {"sig": sig, "since": now}
+    old, procs, busy = d.get("procs") or {}, {}, False
+    for pid, start, ticks, listener in bg_procs(name):
+        o = old.get(str(pid))
+        active = o["active"] if o and o["start"] == start and o["ticks"] == ticks else now
+        procs[str(pid)] = {"start": start, "ticks": ticks, "active": active}
+        if not listener and now - active < BG_IDLE:
+            busy = True
+    f.write_text(json.dumps({"pane": pane, "procs": procs}))
+    return not busy and now - pane["since"] >= BG_PANE_BUSY
 
 
 def worker_state(name):
@@ -115,11 +143,11 @@ def worker_state(name):
             return "working", "Claude is still working (esc to interrupt on screen)", rec
         n = background_count(name)
         if not n:
-            (project_dir(name) / "worker" / "bgidle.json").unlink(missing_ok=True)
+            (project_dir(name) / "worker" / "bgstate.json").unlink(missing_ok=True)
             return "finished", "", rec
         if background_idle(name):                         # a server left running: the turn ended and nothing happens any more
             return "finished", f"done ({n} background shell(s) still running)", rec
-        return "working", f"waiting on {n} background shell(s) (Claude is woken when they end; done after {BG_IDLE // 60} min idle)", rec
+        return "working", f"waiting on {n} background shell(s) (a process is using CPU, or the pane just changed; Claude is woken when they end)", rec
     if txt.startswith("waiting"):
         return "blocked", txt[len("waiting"):].strip(), rec
     if not session_exists(worker_sess(name)):

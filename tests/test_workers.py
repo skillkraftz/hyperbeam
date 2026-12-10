@@ -255,7 +255,7 @@ class Workers(unittest.TestCase):
         (rd / "2026-12-10-1200-x.md").write_text("# x\n")
         with mock.patch.object(hb, "pane_tail", lambda t, n=50: "answer\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n"), \
                 mock.patch.object(hb, "pane_working", lambda s: False), mock.patch.object(hb, "pane_dead", lambda s: False), \
-                mock.patch.object(hb, "BG_IDLE", 0):                          # idle at once (the real rule waits 3 min: test_worker_state)
+                mock.patch.object(hb, "bg_procs", lambda n: []), mock.patch.object(hb, "BG_PANE_BUSY", 0):   # nothing runs (the real rules: test_worker_state)
             code, out = self.wait()
             self.assertEqual(code, 0)
             self.assertIn("2026-12-10-1200-x.md", out)
