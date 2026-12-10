@@ -112,11 +112,44 @@ class UpdateUntracked(UpdateBase):
         self.assertTrue(any("moved 2 untracked files" in l and "new.lock" in l for l in lines), lines)
 
     def test_tracked_local_changes_still_stop(self):
+        self.repo.write("app.py", "edited\n")
+        self.repo.commit("app")
+        self.repo.git("push", "-q", "origin", "main")
         self.incoming(["new.lock"])
-        self.repo.write("uv.lock", "edited\n")
+        self.repo.write("app.py", "edited again\n")
         lines = []
         self.assertEqual(hb.verb_update("proj", self.repo.r, lines.append), 1)
         self.assertTrue(lines[0].startswith("refused"), lines)
+
+    def test_dirty_lockfile_alone_is_set_aside(self):
+        self.repo.write("uv.lock", "uv rewrote me\n")
+        lines = []
+        self.assertEqual(hb.verb_update("proj", self.repo.r, lines.append), 0, lines)
+        self.assertEqual((self.repo.r / "uv.lock").read_text(), "1\n")
+        asides = list((hb.project_dir("proj", self.repo.r) / "aside").glob("uv.lock.*"))
+        self.assertEqual([a.read_text() for a in asides], ["uv rewrote me\n"])
+        self.assertTrue(any("uv.lock" in l and "aside" in l for l in lines), lines)
+
+    def test_dirty_lockfile_plus_other_file_still_refuses(self):
+        self.repo.write("app.py", "x\n")
+        self.repo.commit("app")
+        self.repo.git("push", "-q", "origin", "main")
+        self.repo.write("uv.lock", "dirty\n")
+        self.repo.write("app.py", "y\n")
+        lines = []
+        self.assertEqual(hb.verb_update("proj", self.repo.r, lines.append), 1)
+        self.assertTrue(lines[0].startswith("refused"), lines)
+        self.assertEqual((self.repo.r / "uv.lock").read_text(), "dirty\n")
+
+    def test_stale_lock_after_pull_is_called_out(self):
+        self.incoming(["uv.lock"])
+        def sync(cmd, cwd, say):
+            (self.repo.r / "uv.lock").write_text("resolved\n")
+            return 0
+        hb.run_cmd_stream = sync
+        lines = []
+        self.assertEqual(hb.verb_update("proj", self.repo.r, lines.append), 0, lines)
+        self.assertIn("uv.lock is stale on main: needs a lock PR", lines)
 
     def test_other_pull_failures_still_stop(self):
         self.repo.write("local.txt", "x\n")
