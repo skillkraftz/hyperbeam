@@ -17,7 +17,7 @@ class WorkerState(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        names = ("DATA_DIR", "session_exists", "pane_dead", "pane_tail")
+        names = ("DATA_DIR", "session_exists", "pane_dead", "pane_tail", "bg_procs")
         old = {k: getattr(hb, k) for k in names}
         self.addCleanup(lambda: [setattr(hb, k, v) for k, v in old.items()])
         hb.DATA_DIR = self.tmp
@@ -26,6 +26,8 @@ class WorkerState(unittest.TestCase):
         self.pane = "$ \n"
         hb.pane_tail = lambda target, n=50: self.pane
         self.screen = ""
+        self.procs = []                                    # fake /proc data: (pid, starttime, cpu ticks, is_listener)
+        hb.bg_procs = lambda name: self.procs
         self.addCleanup(setattr, hb, "tmux", hb.tmux)
         hb.tmux = lambda *a, **k: types.SimpleNamespace(stdout=self.screen, returncode=0)
         self.wd = hb.worker_dir("proj")
@@ -50,16 +52,73 @@ class WorkerState(unittest.TestCase):
         self.assertEqual(self.state(), "finished")
 
     def test_background_shells_do_not_keep_a_finished_worker_working(self):
-        # footers as captured from real Claude Code panes: the turn ended, so the worker is done; the detail says what still runs
+        # footers as captured from real Claude Code panes: no process busy and the pane quiet, so the worker is done; the detail says what still runs
         for line, n in (("  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage", 1), ("  ⏵⏵ auto mode on · 3 shells · esc to interrupt · ↓ to manage", 3),
                         ("  ⏵⏵ bypass permissions on · 1 monitor · ↓ to manage", 1), ("  ⏵⏵ bypass permissions on · 2 shells, 1 monitor", 3)):
             self.pane = "answer\n" + line + "\n"
+            hb.worker_state("proj")
+            self.age(hb.BG_IDLE + hb.BG_PANE_BUSY)
             st, detail, _ = hb.worker_state("proj")
             self.assertEqual(st, "finished", line)
             self.assertEqual(hb.background_count("proj"), n, line)
             self.assertIn(f"{n} background", detail)
         self.pane = "all done, 3 files changed\n"
         self.assertEqual(hb.worker_state("proj"), ("finished", "", self.rec))
+
+    def age(self, secs):
+        """Move the idle clocks back (the processes' last CPU, the pane's last change) as if `secs` had passed."""
+        f = self.wd / "bgstate.json"
+        d = json.loads(f.read_text())
+        d["pane"]["since"] -= secs
+        for v in d["procs"].values():
+            v["active"] -= secs
+        f.write_text(json.dumps(d))
+
+    FOOT = "  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n"
+
+    def test_busy_test_run_with_a_silent_pane_is_not_done(self):
+        # a lab run writes to a file: the pane stays the same for many minutes, the process is what shows work
+        self.pane = "I'm waiting on the lab run\n" + self.FOOT
+        self.procs = [(10, "5", 100, False)]
+        self.assertEqual(self.state(), "working")
+        self.age(hb.BG_IDLE + 100)                                      # silent pane for ages, but the ticks grow
+        self.procs = [(10, "5", 400, False)]
+        self.assertEqual(self.state(), "working")
+        self.age(hb.BG_IDLE - 20)
+        self.assertEqual(self.state(), "working")                       # no CPU for less than 3 min
+        self.age(30)
+        self.assertEqual(hb.worker_state("proj")[:2], ("finished", "done (1 background shell(s) still running)"))   # stuck without CPU for 3 min
+
+    def test_idle_server_is_done(self):
+        self.pane = "PR opened\n" + self.FOOT
+        self.procs = [(20, "7", 50, True)]
+        self.assertEqual(self.state(), "working")                       # the pane was only just first seen
+        self.age(hb.BG_PANE_BUSY + 1)
+        self.assertEqual(hb.worker_state("proj")[:2], ("finished", "done (1 background shell(s) still running)"))
+        self.procs = [(20, "7", 9999, True), (21, "8", 1, False)]       # a listener burning CPU does not count, a new busy process does
+        self.assertEqual(self.state(), "working")
+
+    def test_changing_pane_is_an_extra_working_signal(self):
+        self.procs = [(20, "7", 50, True)]
+        self.pane = "a\n" + self.FOOT
+        self.state()
+        self.age(hb.BG_PANE_BUSY + 1)
+        self.assertEqual(self.state(), "finished")
+        self.pane = "b\n" + self.FOOT
+        self.assertEqual(self.state(), "working")
+
+    def test_busy_run_finishes_and_the_worker_resumes(self):
+        self.pane = "waiting\n" + self.FOOT
+        self.procs = [(10, "5", 100, False)]
+        self.assertEqual(self.state(), "working")
+        self.set("working\n")                                          # run ended, Claude resumed
+        self.procs = []
+        self.pane = "  ⏵⏵ bypass permissions on · esc to interrupt\n"
+        self.assertEqual(self.state(), "working")
+        self.set("waiting finished responding\n")                      # its next turn ends, no shells
+        self.pane = "PR opened\n  ⏵⏵ bypass permissions on\n"
+        self.assertEqual(hb.worker_state("proj")[:2], ("finished", ""))
+        self.assertFalse((self.wd / "bgstate.json").exists())
 
     def test_esc_to_interrupt_on_screen_means_working_although_stop_fired(self):
         self.screen = "● thinking\n  ⏵⏵ bypass permissions on · esc to interrupt\n"
