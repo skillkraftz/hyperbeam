@@ -491,6 +491,25 @@ def stop_worker_processes(name, pane_pids, say=lambda m: None, dry_run=False):
     return n + len(victims)
 
 
+def lab_runs_of(runs, name):
+    """The lab runs that belong to project NAME: its copy (`NAME`) and its worktrees' copies (`NAME--branch`)."""
+    return [r for r in runs if r.get("project") == name or str(r.get("project", "")).startswith(name + "--")]
+
+
+def stop_worker_lab_runs(name, say, dry_run=False):
+    """Stop the project's active lab runs (what they started too), say which. Nothing when the lab is not usable (inside it, not set up). -> how many."""
+    if lab_ready():
+        return 0
+    mine = lab_runs_of(lab_runs(), name)
+    for r in mine:
+        say(f"lab run {r['id']} ({r['project']}, {fmt_age(time.time() - r.get('start', time.time()))}): {r.get('why') or 'no why'}" + (" (would be stopped)" if dry_run else ""))
+    if mine and not dry_run:
+        res = lab_py("stopids", *[r["id"] for r in mine]) or {}
+        say(f"stopped {len(res.get('stopped', []))} lab run(s) ({res.get('killed', 0)} processes)")
+        return len(res.get("stopped", []))
+    return len(mine)
+
+
 def cmd_close(a):
     """hyperbeam close NAME: end the worker session claude-NAME. Never the user's session NAME. The worktrees the worker added under ~/.cache/hyperbeam-work are removed
     (with --force: screenshots, .venv) when nothing is uncommitted and no commit exists only there; the others are listed."""
@@ -510,9 +529,14 @@ def cmd_close(a):
         pane_pids = set()
     if dry:                                                 # nothing is touched: the processes `close` would stop, with their ports
         n = stop_worker_processes(a.name, pane_pids, lambda m: print(f"  {m}"), dry_run=True)
+        stop_worker_lab_runs(a.name, lambda m: print(f"  {m}"), dry_run=True)
         print(f"{a.name}: dry run, {n} process(es) would be stopped; the session {wsess}, services and worktrees were not touched")
         return 0
     tmux("kill-session", "-t", f"={wsess}", check=False)
+    try:                                                    # lab runs of this project (and its worktree copies): demo servers left behind fill the machine
+        stop_worker_lab_runs(a.name, lambda m: print(f"  {m}"))
+    except Exception:
+        pass
     try:                                                    # what the worker started with `hyperbeam bg`, and servers it left listening
         stop_worker_processes(a.name, pane_pids, lambda m: print(f"  {m}"))
     except Exception:
