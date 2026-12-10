@@ -248,6 +248,21 @@ class Workers(unittest.TestCase):
             self.assertEqual(hb.cmd_wait(types.SimpleNamespace(names=["proj"], timeout=5)), 0)
         self.assertIn("2026-11-15-1200-x.md", out.getvalue())
 
+    def test_a_finished_worker_with_background_shells_ends_the_wait_and_can_be_closed(self):
+        wd = self.worker("waiting finished responding\n")
+        rd = hb.reports_dir("proj")
+        rd.mkdir(parents=True)
+        (rd / "2026-12-10-1200-x.md").write_text("# x\n")
+        with mock.patch.object(hb, "pane_tail", lambda t, n=50: "answer\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n"), \
+                mock.patch.object(hb, "pane_working", lambda s: False), mock.patch.object(hb, "pane_dead", lambda s: False):
+            code, out = self.wait()
+            self.assertEqual(code, 0)
+            self.assertIn("2026-12-10-1200-x.md", out)
+            self.assertIn("1 background shell(s) still running", out)
+            with redirect_stdout(io.StringIO()):
+                hb.cmd_close(types.SimpleNamespace(name="proj"))          # no "still working" refusal
+        self.assertTrue([a for a in self.calls if a[0] == "kill-session"])
+
     def wait(self, timeout=5):
         out = io.StringIO()
         with redirect_stdout(out):

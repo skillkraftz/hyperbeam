@@ -17,20 +17,17 @@ class WorkerState(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        names = ("DATA_DIR", "session_exists", "pane_dead", "pane_tail", "pane_idle")
+        names = ("DATA_DIR", "session_exists", "pane_dead", "pane_tail")
         old = {k: getattr(hb, k) for k in names}
-        self.real_idle = hb.pane_idle
         self.addCleanup(lambda: [setattr(hb, k, v) for k, v in old.items()])
         hb.DATA_DIR = self.tmp
         hb.session_exists = lambda s: True
         hb.pane_dead = lambda s: False
-        hb.pane_idle = lambda s: 0
         self.pane = "$ \n"
         hb.pane_tail = lambda target, n=50: self.pane
         self.screen = ""
         self.addCleanup(setattr, hb, "tmux", hb.tmux)
         hb.tmux = lambda *a, **k: types.SimpleNamespace(stdout=self.screen, returncode=0)
-        hb._FOOTER_SEEN.clear()
         self.wd = hb.worker_dir("proj")
         self.rec = {"time": time.time() - 100, "reported": time.time() - 50}
         self.set("waiting finished responding\n")
@@ -52,47 +49,23 @@ class WorkerState(unittest.TestCase):
         self.set("waiting finished responding\n", prompted=time.time() + 1)
         self.assertEqual(self.state(), "finished")
 
-    def test_background_task_or_monitor_means_working(self):
-        # footers as captured from real Claude Code panes
-        for line in ("  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage", "  ⏵⏵ auto mode on · 3 shells · esc to interrupt · ↓ to manage",
-                     "  ⏵⏵ bypass permissions on · 1 monitor · ↓ to manage", "  ⏵⏵ bypass permissions on · 2 shells, 1 monitor"):
+    def test_background_shells_do_not_keep_a_finished_worker_working(self):
+        # footers as captured from real Claude Code panes: the turn ended, so the worker is done; the detail says what still runs
+        for line, n in (("  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage", 1), ("  ⏵⏵ auto mode on · 3 shells · esc to interrupt · ↓ to manage", 3),
+                        ("  ⏵⏵ bypass permissions on · 1 monitor · ↓ to manage", 1), ("  ⏵⏵ bypass permissions on · 2 shells, 1 monitor", 3)):
             self.pane = "answer\n" + line + "\n"
-            self.assertEqual(self.state(), "working", line)
-            self.assertIn("background", hb.worker_state("proj")[1])
+            st, detail, _ = hb.worker_state("proj")
+            self.assertEqual(st, "finished", line)
+            self.assertEqual(hb.background_count("proj"), n, line)
+            self.assertIn(f"{n} background", detail)
         self.pane = "all done, 3 files changed\n"
-        self.assertEqual(self.state(), "finished")
+        self.assertEqual(hb.worker_state("proj"), ("finished", "", self.rec))
 
     def test_esc_to_interrupt_on_screen_means_working_although_stop_fired(self):
         self.screen = "● thinking\n  ⏵⏵ bypass permissions on · esc to interrupt\n"
         self.assertEqual(self.state(), "working")
         self.screen = "all done\n  ⏵⏵ bypass permissions on\n"
         self.assertEqual(self.state(), "finished")
-
-    def test_background_shell_idle_limit_needs_an_unchanged_footer(self):
-        self.pane = "answer\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n"
-        hb.pane_idle = lambda s: 99999                       # silence alone is not enough: the shell may be building quietly
-        now = [1000.0]
-        with mock.patch.object(hb.time, "time", lambda: now[0]):
-            self.assertEqual(self.state(), "working")        # first look at this footer
-            now[0] += hb.BACKGROUND_IDLE - 1
-            self.assertEqual(self.state(), "working")
-            self.pane = "answer\n  ⏵⏵ bypass permissions on · 2 shells · ↓ to manage\n"     # the footer changed: counting restarts
-            now[0] += 5
-            self.assertEqual(self.state(), "working")
-            now[0] += hb.BACKGROUND_IDLE - 1
-            self.assertEqual(self.state(), "working")
-            now[0] += 2
-            self.assertEqual(self.state(), "finished")       # unchanged for 10 minutes: stray
-
-    def test_pane_idle_reads_tmux_window_activity(self):
-        class R: stdout = "1000\n"
-        old, idle = hb.tmux, self.real_idle
-        self.addCleanup(setattr, hb, "tmux", old)
-        hb.tmux = lambda *a, **k: R()
-        with mock.patch.object(hb.time, "time", lambda: 1700.0):
-            self.assertEqual(idle("claude-proj"), 700)
-        R.stdout = "\n"
-        self.assertEqual(idle("claude-proj"), 0)
 
     def test_summaries_and_stale_done_lines_are_not_background_tasks(self):
         for line in ("  Ran 5 shell commands", "● Running 1 shell command…", "✻ Cogitated for 46s · done 3:38 AM · 1 shell still running",

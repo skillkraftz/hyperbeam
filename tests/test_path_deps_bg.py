@@ -145,15 +145,23 @@ class BgAndClose(unittest.TestCase):
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", port), timeout=1)
 
-    def test_close_leaves_other_listeners_and_non_listeners_alone(self):
+    def test_close_leaves_processes_that_are_not_the_workers_alone(self):
         other = self.listener()                                    # not under the pane, no tag
         self.port_of(other)
-        quiet = subprocess.Popen(["sleep", "30"], env={**os.environ, "HB_STATE": str(hb.worker_dir("proj"))})   # tagged but listens on nothing
+        quiet = subprocess.Popen(["sleep", "30"])                  # listens on nothing, no tag
         self.kids.append(quiet)
         hb.stop_worker_processes("proj", set())
         time.sleep(0.2)
         self.assertIsNone(other.poll())
         self.assertIsNone(quiet.poll())
+
+    def test_close_stops_a_quiet_background_shell_of_the_worker(self):
+        tagged = subprocess.Popen(["sleep", "30"], env={**os.environ, "HB_STATE": str(hb.worker_dir("proj"))})   # a background shell that listens on nothing
+        pane = subprocess.Popen(["sh", "-c", "sleep 30 & wait"])    # and one below the session's pane
+        self.kids += [tagged, pane]
+        time.sleep(0.3)
+        hb.stop_worker_processes("proj", {pane.pid})
+        tagged.wait(timeout=5)
 
     def record_signals(self):
         got = []
