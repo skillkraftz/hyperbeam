@@ -68,43 +68,15 @@ def launch_claude(pane, line):
 BACKGROUND_RE = re.compile(r"· \d+ (?:shells?|monitors?|background (?:commands?|tasks?|shells?))\b(?! commands?)(?:,[^·]*)?\s*(?:·|$)", re.I)
 
 
-BACKGROUND_IDLE = 600     # seconds: a background shell whose footer is unchanged this long no longer keeps a worker "working" (a stray server must not hold `wait` for hours)
-
-
-def pane_idle(wsess):
-    """Seconds since the worker's window last printed anything (tmux's window_activity); 0 when unknown."""
-    try:
-        return max(0, time.time() - int(tmux("display-message", "-p", "-t", f"={wsess}:", "#{window_activity}", check=False).stdout.strip()))
-    except ValueError:
-        return 0
-
-
-_FOOTER_SEEN = {}         # worker session -> (footer text, when it last changed); a footer that stays the same for BACKGROUND_IDLE means the shell is stray
-
-
-def footer_unchanged_for(wsess, footer):
-    """Seconds the footer line has read the same (remembered in this process; `wait` polls, so it sees changes). The first look is 0."""
-    now = time.time()
-    old = _FOOTER_SEEN.get(wsess)
-    if not old or old[0] != footer:
-        _FOOTER_SEEN[wsess] = (footer, now)
-        return 0
-    return now - old[1]
-
-
 def pane_working(wsess):
     """True when the worker's screen shows 'esc to interrupt': Claude is mid-turn although the Stop hook said finished."""
     return "esc to interrupt" in tmux("capture-pane", "-p", "-t", f"={wsess}:", check=False).stdout
 
 
-def background_running(wsess):
-    """True when the footer of the worker's pane says Claude has a background shell or monitor running."""
-    return bool(BACKGROUND_RE.search(pane_tail(f"={wsess}:", 1)))
-
-
-def background_stray(wsess):
-    """A background shell counts as stray (not holding `wait`) only when the footer has read the same for BACKGROUND_IDLE."""
-    return footer_unchanged_for(wsess, pane_tail(f"={wsess}:", 1)) >= BACKGROUND_IDLE
+def background_count(name):
+    """How many background shells/monitors the footer of the worker's pane lists (0 when none). They do not keep a worker "working": its turn has ended."""
+    m = BACKGROUND_RE.search(pane_tail(f"={worker_sess(name)}:", 1))
+    return sum(int(n) for n in re.findall(r"(\d+) (?:shells?|monitors?|background)", m.group(0), re.I)) if m else 0
 
 
 def worker_state(name):
@@ -122,9 +94,8 @@ def worker_state(name):
             return "working", "sent feedback not yet taken by Claude (an older Stop is not its answer)", rec
         if pane_working(worker_sess(name)):
             return "working", "Claude is still working (esc to interrupt on screen)", rec
-        if background_running(worker_sess(name)) and not background_stray(worker_sess(name)):
-            return "working", "a background task or monitor is still running", rec        # Claude's Stop fires although it still works through it
-        return "finished", "", rec
+        n = background_count(name)                       # the turn ended: background shells are left over, not work
+        return "finished", f"done ({n} background shell(s) still running)" if n else "", rec
     if txt.startswith("waiting"):
         return "blocked", txt[len("waiting"):].strip(), rec
     if not session_exists(worker_sess(name)):
@@ -222,7 +193,7 @@ def cmd_wait(a):
                     tp = ""
                 print(f"{n}: no report appeared {REPORT_GRACE:.0f} s after the worker finished. Last lines of the pane:\n{pane_tail(f'={worker_sess(n)}:', 15)}\ntranscript: {tp or '(unknown)'}", flush=True)
                 continue
-            print(f"{n}: {rep or '(no report: worker ' + st + (': ' + detail if detail else '') + ')'}", flush=True)
+            print(f"{n}: {rep or '(no report: worker ' + st + (': ' + detail if detail else '') + ')'}" + (f" ({detail})" if rep and st == "finished" and detail else ""), flush=True)
         if pending:
             if deadline and time.time() > deadline:
                 print(f"hyperbeam wait: timeout; still working: {', '.join(pending)}", file=sys.stderr)
@@ -404,7 +375,7 @@ def protected_pid(pid, table, me):
 
 
 def stop_worker_processes(name, pane_pids, say=lambda m: None, dry_run=False):
-    """`close`: stop what the worker started: the `hyperbeam bg` commands (process group kill), then any process that listens on a port and is a descendant of
+    """`close`: stop what the worker started: the `hyperbeam bg` commands (process group kill), then every process that is a descendant of
     the worker's session panes (`pane_pids`, taken before the session was killed) or carries the worker's HB_STATE in its environment (reparented to init).
     Every pid is checked first and again right before its signal: the user's own, >= 300, not hyperbeam/the manager/dashbeam/daybeam, and still tied to the worker
     (below a pane root or the HB_STATE tag in /proc/PID/environ). dry_run: say what would be stopped, signal nothing. -> how many."""
@@ -452,13 +423,20 @@ def stop_worker_processes(name, pane_pids, say=lambda m: None, dry_run=False):
     table = proc_table()
     mine = {p for p in table if tied(p, table)}
     srv = {p: v for p, v in listener_ports(mine).items() if protected_pid(p, table, me) is None}
-    victims = {p: table[p][3] for p in descendants(srv, table) if protected_pid(p, table, me) is None and ok(p)}
-    for p in sorted(srv):
-        if p in victims:
-            say(f"{'would stop' if dry_run else 'stopped'} {p} {pid_comm(p)} (port {', '.join(map(str, srv[p]))})")
+    def depth(p):
+        d = 0
+        while p in table and d < 100:
+            p, d = table[p][0], d + 1
+        return d
+
+    # servers and quiet background shells alike; not the panes' own roots (the session kill did that), children before parents (a parent's death would untie them)
+    victims = {p: table[p][3] for p in sorted((mine | descendants(srv, table)) - roots, key=depth, reverse=True) if protected_pid(p, table, me) is None and ok(p)}
+    for p in sorted(victims):
+        port = f" (port {', '.join(map(str, srv[p]))})" if p in srv else ""
+        say(f"{'would stop' if dry_run else 'stopped'} {p} {pid_comm(p)}{port}")
     if victims and not dry_run:
         stop_pids(victims, check=ok)
-    return n + len([p for p in srv if p in victims])
+    return n + len(victims)
 
 
 def cmd_close(a):
