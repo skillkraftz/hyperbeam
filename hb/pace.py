@@ -257,10 +257,19 @@ def pace_decide(rl, now, st, ppw=None, measured=False):
                      "Slow down: only small fixes and docs, no spare pulls."))
     elif pace_spare_wanted(five, week, st, now):
         un = pace_unaudited(now)
-        aud = f"read-only audits of projects not audited in {PACE_AUDIT_DAYS}+ days ({', '.join(un)})" if un else f"nothing is overdue for an audit ({PACE_AUDIT_DAYS}+ days)"
-        msgs.append(("spare", str(now),
-                     f"[pace] week {round(week['used'])}% used, line {round(week['line'])}%: ~{round(week['spare'])} points spare ≈ {week['spare'] / ppw:.0f} full windows{f' (measured {ppw:.1f} points per window)' if measured else ''}"
-                     f"{' (reset in under 48 h)' if week['last'] else ''}; reset {pace_when(week['resets'])}. Pull: ~/manager/night.md open items first, then {aud}."))
+        bl = pace_backlog()
+        night = pace_night_open()
+        head = (f"[pace] week {round(week['used'])}% used, line {round(week['line'])}%: ~{round(week['spare'])} points spare ≈ {week['spare'] / ppw:.0f} full windows{f' (measured {ppw:.1f} points per window)' if measured else ''}"
+                f"{' (reset in under 48 h)' if week['last'] else ''}; reset {pace_when(week['resets'])}.")
+        if not (night or bl or un):
+            pull = " Backlog empty: add to ~/manager/backlog.md."
+        else:
+            parts = ["~/manager/night.md open items first"]
+            if bl:
+                parts.append("then the next backlog items (~/manager/backlog.md): " + "; ".join(bl))
+            parts.append(f"then read-only audits of projects not audited in {PACE_AUDIT_DAYS}+ days ({', '.join(un)})" if un else f"nothing is overdue for an audit ({PACE_AUDIT_DAYS}+ days)")
+            pull = " Pull: " + ", ".join(parts) + "."
+        msgs.append(("spare", str(now), head + pull))
     return False, five, week, msgs
 
 
@@ -274,7 +283,36 @@ def pace_unaudited(now, days=PACE_AUDIT_DAYS):
             continue
         if r and re.search(r"audit", r["task"], re.I) and now - report_time(r) < days * 86400:
             recent.add(sanitize(r["project"]))
-    return [n for n, m in load_manifests().items() if sanitize(n) not in recent and not m.get("archived")]
+    return [n for n, m in load_manifests().items() if sanitize(n) not in recent and not m.get("archived") and not m.get("ask_first")]
+
+
+def pace_night_open():
+    """Open items (`- [ ]` lines) of ~/manager/night.md."""
+    try:
+        return [l for l in (MANAGER_DIR / "night.md").read_text().splitlines() if re.match(r"\s*- \[ \]", l)]
+    except OSError:
+        return []
+
+
+def pace_backlog(n=3):
+    """The next `n` open items of ~/manager/backlog.md (`- [ ] project: task (added date)`, top = next), skipping archived projects."""
+    try:
+        lines = (MANAGER_DIR / "backlog.md").read_text().splitlines()
+    except OSError:
+        return []
+    mans = load_manifests()
+    out = []
+    for l in lines:
+        m = re.match(r"\s*- \[ \]\s*(.+)", l)
+        if not m:
+            continue
+        proj = m.group(1).split(":", 1)[0].strip()
+        if (mans.get(proj) or {}).get("archived"):
+            continue
+        out.append(m.group(1).strip())
+        if len(out) == n:
+            break
+    return out
 
 
 def pace_spare_wanted(five, week, st, now):

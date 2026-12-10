@@ -5,6 +5,7 @@
 # note: skipped docker-compose.playwright.yml (test compose file)
 path = "~/projects/algoviewz-platform"
 port = 3102
+ask_first = true          # the manager asks Andy before auditing or working here (pace does not suggest audits)
 
 [[service]]
 name = "supabase"

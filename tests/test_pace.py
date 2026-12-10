@@ -124,6 +124,23 @@ class Pace(unittest.TestCase):
                 self.assertEqual(hb.pace_unaudited(NOW), ["beta"])
                 self.assertEqual(hb.pace_unaudited(NOW + 2 * 86400), ["alpha", "beta"])
 
+    def test_backlog_and_ask_first(self):
+        mans = {"alpha": {}, "old": {"archived": True}, "ask": {"ask_first": True}}
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "backlog.md").write_text("- [x] alpha: done (added 12-01)\n- [ ] old: skip me (added 12-01)\n- [ ] alpha: one (added 12-02)\n"
+                                                "- [ ] alpha: two\n- [ ] alpha: three\n- [ ] alpha: four\n")
+            with mock.patch.object(hb, "MANAGER_DIR", Path(d)), mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: mans):
+                self.assertEqual(hb.pace_backlog(), ["alpha: one (added 12-02)", "alpha: two", "alpha: three"])
+                self.assertEqual(hb.pace_unaudited(NOW), ["alpha"])      # archived and ask_first skipped
+                self.run_pace(self.wk(35, 0.5))
+                self.assertIn("backlog items (~/manager/backlog.md): alpha: one (added 12-02); alpha: two; alpha: three, then read-only audits", self.pasted[0])
+
+    def test_backlog_empty_says_so(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(hb, "MANAGER_DIR", Path(d)), mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: {"ask": {"ask_first": True}}):
+                self.run_pace(self.wk(35, 0.5))
+                self.assertIn("Backlog empty: add to ~/manager/backlog.md.", self.pasted[0])
+
     def test_week_over(self):
         _, st = self.run_pace(self.wk(72, 0.5))                      # line 50
         self.assertEqual(len(self.pasted), 1)
