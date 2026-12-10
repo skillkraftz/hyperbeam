@@ -204,6 +204,9 @@ def shift_message(name, kind, why=""):
         msg += f"\nNight list: {len(items)} open in ~/manager/night.md" + "".join(f"\n  {i + 1}. {t}" for i, t in enumerate(items))
         msg += f"\nTickets labelled night: {len(tickets)}" + "".join(f"\n  #{t['id']} {t['title']} ({t['project']}, {LISTEN_WEB}/tasks/{t['id']})" for t in tickets)
         msg += "\nMark night.md items done with `hyperbeam night done N RESULT`."
+    full = tmp_warning()
+    if full:
+        msg += "\n" + full
     return msg
 
 

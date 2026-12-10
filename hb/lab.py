@@ -9,12 +9,13 @@ LAB_NESTED = ("This command starts the lab, and you are already in it (HB_LAB=1:
 
 
 TOOLS_SRC = Path(os.environ.get("HB_TOOLS_SRC") or HERE / "tools")       # the tools folder (HB_TOOLS_SRC: tests)
-LAB_RUN_USAGE = ("usage: hyperbeam lab run [--dir DIR] [--name NAME] [--why TEXT] [--fresh] [--timeout SECONDS] [--] COMMAND...\n"
+LAB_RUN_USAGE = ("usage: hyperbeam lab run [--dir DIR] [--name NAME] [--why TEXT] [--fresh] [--keep] [--timeout SECONDS] [--] COMMAND...\n"
                  "options go before the command; one argument = a shell command line, several = argv.\n\n"
                  "example:  hyperbeam lab run --why \"unit tests\" --timeout 300 -- uv run pytest -q")
 LAB_TOOLS = "/srv/hblab/cache/tools"       # pnpm lives here: npm-installed into the lab disk (corepack 0.24 can't run pnpm 12)
 LAB_SYNC_EXCLUDE = [".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "target", ".pytest_cache", ".hyperbeam",
                     "steno-*.txt", ".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*"]
+LAB_MAX_AGE = 6 * 3600                 # a run older than this (and not started with --keep) is stopped by the next `lab run` / `lab status`
 LAB_PORTS = (39000, 39999)          # the lab shares the machine's network: its servers use these (or port 0), never the projects' 3100+
 LAB_LOG = lambda: DATA_DIR / "lab-runs.jsonl"
 
@@ -97,7 +98,8 @@ def cmd_lab_log(a):
 
 # Runs as hblab (`sudo -u hblab python3 -c LAB_PY MODE ARGS`). Every `lab run` has an id; its processes (and everything they start, even daemonised
 # ones) carry HB_RUN_ID=<id> in their environment, and the run is recorded in /srv/hblab/runs/<id>.json while it is alive. A run is alive while some
-# process has its tag: records of dead runs are removed here. Modes: list | stop PROJECT | done ID | killall | clean.
+# process has its tag: records of dead runs are removed here. Modes: list | stop PROJECT | stopids ID... | reap MAXAGE_SECONDS | done ID | killall | clean.
+# Every run also has its own TMPDIR, {HOME}/tmp/<id> (on the lab disk, not /tmp), removed with the run.
 LAB_PY = r"""
 import glob, json, os, shutil, signal, sys, time
 HOME = "/srv/hblab"; ME = os.getpid(); UID = os.getuid()
@@ -146,7 +148,7 @@ def kill(ids, everything=False):
             time.sleep(0.2)
     return n
 def cleanup(i):
-    for d in (f"{HOME}/rt/{i}", f"{HOME}/tmux/{i}"):
+    for d in (f"{HOME}/rt/{i}", f"{HOME}/tmux/{i}", f"{HOME}/tmp/{i}"):
         shutil.rmtree(d, ignore_errors=True)
     try: os.unlink(f"{HOME}/runs/{i}.json")
     except OSError: pass
@@ -159,6 +161,17 @@ elif mode == "stop":
     n = kill(ids)
     for i in ids: cleanup(i)
     print(json.dumps({"stopped": sorted(ids), "killed": n}))
+elif mode == "stopids":
+    ids = set(sys.argv[2:]) & {r["id"] for r in records(tagged())}
+    n = kill(ids)
+    for i in ids: cleanup(i)
+    print(json.dumps({"stopped": sorted(ids), "killed": n}))
+elif mode == "reap":                      # runs older than MAXAGE (and not started with --keep) are stopped: what is left of them is a forgotten server
+    old = [r for r in records(tagged()) if time.time() - r.get("start", time.time()) > float(sys.argv[2]) and not r.get("keep")]
+    ids = {r["id"] for r in old}
+    n = kill(ids)
+    for i in ids: cleanup(i)
+    print(json.dumps({"reaped": old, "killed": n}))
 elif mode == "done":
     kill({sys.argv[2]}); cleanup(sys.argv[2])
 elif mode == "killall":
@@ -167,7 +180,7 @@ elif mode == "killall":
     print(json.dumps({"killed": n}))
 elif mode == "clean":
     alive = set(tagged())
-    for d in glob.glob(HOME + "/rt/*") + glob.glob(HOME + "/tmux/*"):
+    for d in glob.glob(HOME + "/rt/*") + glob.glob(HOME + "/tmux/*") + glob.glob(HOME + "/tmp/*"):
         b = os.path.basename(d)
         if len(b) == 8 and all(c in "0123456789abcdef" for c in b) and b not in alive:      # per-run folders only (never older, shared ones)
             shutil.rmtree(d, ignore_errors=True)
@@ -185,6 +198,51 @@ def lab_py(*args):
 def lab_runs():
     """Active lab runs: [{id, project, why, command, cwd, pgid, start}] (records of runs that are gone are removed on the way)."""
     return sorted(lab_py("list") or [], key=lambda r: r.get("start", 0))
+
+
+def lab_reap(say=lambda m: None):
+    """Stop the lab runs older than LAB_MAX_AGE that were not started with --keep (a demo server a worker forgot), log each one. -> the runs reaped."""
+    res = lab_py("reap", str(LAB_MAX_AGE)) or {}
+    for r in res.get("reaped", []):
+        age = fmt_age(time.time() - r.get("start", time.time()))
+        say(f"(lab: stopped run {r['id']} of {r['project']}: {age} old, over the {LAB_MAX_AGE // 3600} h limit; start with --keep to allow it)")
+        lab_log_run(r["project"], r.get("cwd", ""), [r.get("command", "")], f"reaped after {age} (over {LAB_MAX_AGE // 3600} h): {r.get('why', '')}", time.time() - r.get("start", time.time()), -15, [])
+    return res.get("reaped", [])
+
+
+TMP_LOW = 10                              # percent free (inodes or space) under which /tmp is reported
+
+
+def tmp_owners(path="/tmp"):
+    """{user: (entries, bytes)} under path, one `find` (only called when /tmp is low, so the walk is worth it)."""
+    try:
+        out = subprocess.run(["find", path, "-xdev", "-printf", "%u %s\n"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        out = e.stdout.decode(errors="replace") if isinstance(getattr(e, "stdout", None), bytes) else (getattr(e, "stdout", None) or "")
+    res = {}
+    for line in out.splitlines():
+        u, _, size = line.rpartition(" ")
+        n, b = res.get(u, (0, 0))
+        res[u] = (n + 1, b + (int(size) if size.isdigit() else 0))
+    return res
+
+
+def tmp_warning(path="/tmp", statvfs=os.statvfs, owners=tmp_owners):
+    """A one-paragraph warning when path has under TMP_LOW percent of its inodes or space free, naming the top owners; None when there is room.
+    (12-10: lab runs left servers and temp dirs, /tmp ran out of inodes, and every command failed.)"""
+    try:
+        v = statvfs(path)
+    except OSError:
+        return None
+    ino = 100 * v.f_ffree / v.f_files if v.f_files else 100
+    space = 100 * v.f_bavail / v.f_blocks if v.f_blocks else 100
+    low = [f"{ino:.0f}% of inodes" for _ in [0] if ino < TMP_LOW] + [f"{space:.0f}% of space ({v.f_bavail * v.f_frsize / 2**30:.1f} GB)" for _ in [0] if space < TMP_LOW]
+    if not low:
+        return None
+    by_inodes = ino < TMP_LOW
+    top = sorted(owners(path).items(), key=lambda kv: -kv[1][0 if by_inodes else 1])[:3]
+    who = ", ".join(f"{u} {n} files" if by_inodes else f"{u} {b / 2**30:.1f} GB" for u, (n, b) in top)
+    return f"{path} has only {' and '.join(low)} free (top owners: {who or 'unknown'}). Check `hyperbeam lab status` for forgotten runs (`hyperbeam lab stop NAME`)."
 
 
 def lab_caller_project():
@@ -539,6 +597,7 @@ def cmd_lab(a):
         print("synced projects: " + (", ".join(f"{n.split('/', 1)[1]} {sz}" for sz, n in rows if n.startswith("projects/")) or "none"))
         print("caches: " + (", ".join(f"{n.split('/', 1)[1]} {sz}" for sz, n in rows if n.startswith("cache/")) or "none"))
         print(f"virtual display {LAB_DISPLAY}: " + ("up" if Path("/tmp/.X11-unix/X99").exists() else "not running (starts with the next `lab run`)"))
+        lab_reap(print)
         runs = lab_runs()
         print("active runs: " + ("none" if not runs else ""))
         for r in runs:
@@ -575,7 +634,7 @@ def cmd_lab(a):
             lab_py("stop", mine)
         lab_py("clean")
         if a.all:
-            subprocess.run(lab_sudo("sh", "-c", f"find {LAB_HOME} -mindepth 1 -maxdepth 1 ! -name lost+found ! -name runs ! -name tmux ! -name rt -exec rm -rf -- {{}} +"),
+            subprocess.run(lab_sudo("sh", "-c", f"find {LAB_HOME} -mindepth 1 -maxdepth 1 ! -name lost+found ! -name runs ! -name tmux ! -name rt ! -name tmp -exec rm -rf -- {{}} +"),
                            capture_output=True, stdin=subprocess.DEVNULL)
         print("lab reset: " + ("everything hblab ran was stopped (forced), " if a.force else f"your runs ({mine or 'none'}) stopped, other projects' runs and the display left alone, ")
               + ("synced projects and caches wiped" if a.all else "leftover run files removed; synced projects and caches kept (--all wipes them too)"))
@@ -605,7 +664,7 @@ def cmd_lab(a):
         return 2
     name = re.sub(r"[^A-Za-z0-9._-]", "_", a.name or lab_copy_name(src))
     dest = f"{LAB_HOME}/projects/{name}"
-    subprocess.run(lab_sudo("sh", "-c", 'mkdir -p -m700 "$1/rt" "$1/tmux" "$1/cache" && if [ -n "$3" ]; then rm -rf -- "$2"; fi; mkdir -p -m750 "$2"',
+    subprocess.run(lab_sudo("sh", "-c", 'mkdir -p -m700 "$1/rt" "$1/tmux" "$1/tmp" "$1/cache" && if [ -n "$3" ]; then rm -rf -- "$2"; fi; mkdir -p -m750 "$2"',
                             "_", str(LAB_HOME), dest, "fresh" if a.fresh else ""), check=True, stdin=subprocess.DEVNULL)
     if subprocess.run(lab_sudo("test", "-x", f"{LAB_TOOLS}/node_modules/.bin/pnpm"), stdin=subprocess.DEVNULL).returncode:      # once: pnpm for the lab
         print("(lab: installing pnpm once into the lab disk...)", file=sys.stderr)
@@ -637,23 +696,27 @@ def cmd_lab(a):
     lab_ensure_shims()
     if (TOOLS_SRC).is_dir():                   # tools/ goes in with every run: `hyperbeam tool NAME` (or $HB_TOOLS/NAME/NAME) works in the lab
         subprocess.run(["rsync", "-a", "--delete", "-e", str(HERE / "lab/sudo-hblab"), f"{TOOLS_SRC}/", f"lab:{LAB_HOME}/tools/"], capture_output=True, stdin=subprocess.DEVNULL)
+    lab_reap(lambda m: print(m, file=sys.stderr))
     cache = f"{LAB_HOME}/cache"
     rid = uuid.uuid4().hex[:8]
     env = {"HOME": str(LAB_HOME), "USER": LAB_USER, "LOGNAME": LAB_USER, "PATH": f"{LAB_TOOLS}/node_modules/.bin:{LAB_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin",
            "TERM": os.environ.get("TERM", "xterm-256color"), "LANG": "C.UTF-8", "TMUX_TMPDIR": f"{LAB_HOME}/tmux/{rid}", "XDG_RUNTIME_DIR": f"{LAB_HOME}/rt/{rid}",
+           "TMPDIR": f"{LAB_HOME}/tmp/{rid}",
            "HB_RUN_ID": rid, "HB_RUN_PROJECT": name, "HB_RUN_WHY": a.why or "", "HB_RUN_CWD": str(src), "HB_RUN_CMD": cmd[0] if len(cmd) == 1 else shlex.join(cmd),
            "HB_LAB": "1", "HB_TOOLS": f"{LAB_HOME}/tools", "XDG_CACHE_HOME": cache, "npm_config_cache": f"{cache}/npm", "npm_config_store_dir": f"{cache}/pnpm-store",
            "PNPM_HOME": f"{cache}/pnpm", "COREPACK_HOME": f"{cache}/corepack", "UV_CACHE_DIR": f"{cache}/uv", "PIP_CACHE_DIR": f"{cache}/pip",
            "PLAYWRIGHT_BROWSERS_PATH": f"{cache}/playwright", "LAB_PORT_MIN": str(LAB_PORTS[0]), "LAB_PORT_MAX": str(LAB_PORTS[1]), "HB_LAB_PROJECT": name}
+    if getattr(a, "keep", False):
+        env["HB_RUN_KEEP"] = "1"
     if lab_xvfb():
         env["DISPLAY"] = LAB_DISPLAY
     else:
         print("(lab: no virtual display: install xvfb; GUI tests will fail to open)", file=sys.stderr)
     # Its own session (setsid): the process group is recorded in /srv/hblab/runs/<id>.json while the run is alive. Everything it starts keeps HB_RUN_ID
     # in its environment, which is how `lab stop` finds grandchildren (browsers, dev servers) even if they leave the group.
-    script = ('mkdir -p -m700 "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR" "' + str(LAB_HOME) + '/runs"; '
+    script = ('mkdir -p -m700 "$XDG_RUNTIME_DIR" "$TMUX_TMPDIR" "$TMPDIR" "' + str(LAB_HOME) + '/runs"; '
               'python3 -c \'import json,os,time;i=os.environ["HB_RUN_ID"];json.dump(dict(id=i,project=os.environ["HB_RUN_PROJECT"],why=os.environ["HB_RUN_WHY"],'
-              'command=os.environ["HB_RUN_CMD"],cwd=os.environ["HB_RUN_CWD"],pgid=os.getpgrp(),start=time.time()),open("' + str(LAB_HOME) + '/runs/"+i+".json","w"))\'; '
+              'command=os.environ["HB_RUN_CMD"],cwd=os.environ["HB_RUN_CWD"],pgid=os.getpgrp(),start=time.time(),keep=bool(os.environ.get("HB_RUN_KEEP"))),open("' + str(LAB_HOME) + '/runs/"+i+".json","w"))\'; '
               'cd "$1" || exit 97; shift; t="$1"; shift; '
               'if [ $# -eq 1 ]; then exec timeout -k 5 "$t" bash -c "$1"; else exec timeout -k 5 "$t" "$@"; fi')
     t0, tail = time.time(), []

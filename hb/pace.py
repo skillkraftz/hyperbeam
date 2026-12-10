@@ -359,7 +359,10 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
         pace_save(st)
     ppw, measured = usage_measured_ppw(now=now) if state is None else (usage_measured_ppw(rows=[], now=now) if ppw_rows is None else usage_measured_ppw(ppw_rows, now))
     stale, five, week, msgs = pace_decide(rl, now, st, ppw, measured)
-    if stale:
+    full = tmp_warning()                                   # a full /tmp stops every command: said once a day, also when the usage data is stale
+    if full:
+        msgs = msgs + [("tmp", time.strftime("%F", time.localtime(now)), "[pace] " + full)]
+    if stale and not full:
         out("pace: no fresh usage data (rate-limits.json missing or older than 2 h): nothing to do")
         if not dry and rl and st.get("stale") != rl.get("at"):
             st["stale"] = rl.get("at")
@@ -367,6 +370,8 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
             if state is None:
                 pace_save(st)
         return []
+    if stale:
+        out("pace: no fresh usage data (rate-limits.json missing or older than 2 h)")
     if five:
         out(f"pace: 5h {five['used']:.0f}% used, {five['left'] / 60:.0f} min left")
     if week:
