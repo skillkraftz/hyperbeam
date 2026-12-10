@@ -50,16 +50,48 @@ class WorkerState(unittest.TestCase):
         self.assertEqual(self.state(), "finished")
 
     def test_background_shells_do_not_keep_a_finished_worker_working(self):
-        # footers as captured from real Claude Code panes: the turn ended, so the worker is done; the detail says what still runs
+        # footers as captured from real Claude Code panes: the pane idle for BG_IDLE, so the worker is done; the detail says what still runs
         for line, n in (("  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage", 1), ("  ⏵⏵ auto mode on · 3 shells · esc to interrupt · ↓ to manage", 3),
                         ("  ⏵⏵ bypass permissions on · 1 monitor · ↓ to manage", 1), ("  ⏵⏵ bypass permissions on · 2 shells, 1 monitor", 3)):
             self.pane = "answer\n" + line + "\n"
+            hb.worker_state("proj")
+            self.age_idle()
             st, detail, _ = hb.worker_state("proj")
             self.assertEqual(st, "finished", line)
             self.assertEqual(hb.background_count("proj"), n, line)
             self.assertIn(f"{n} background", detail)
         self.pane = "all done, 3 files changed\n"
         self.assertEqual(hb.worker_state("proj"), ("finished", "", self.rec))
+
+    def age_idle(self, secs=None):
+        f = self.wd / "bgidle.json"
+        d = json.loads(f.read_text())
+        d["since"] -= hb.BG_IDLE + 1 if secs is None else secs
+        f.write_text(json.dumps(d))
+
+    def test_background_shell_running_is_not_done_until_idle(self):
+        self.pane = "I'm waiting on the lab run\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n"
+        self.assertEqual(self.state(), "working")                      # turn ended, test run in the background
+        self.age_idle(hb.BG_IDLE - 60)
+        self.assertEqual(self.state(), "working")                      # not idle long enough
+        self.pane = "tests passed\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n"
+        self.assertEqual(self.state(), "working")                      # the pane printed: the idle clock restarts
+        self.age_idle(hb.BG_IDLE - 60)
+        self.assertEqual(self.state(), "working")
+        self.set("working\n")                                          # shell ended, Claude resumed
+        self.pane = "  ⏵⏵ bypass permissions on · esc to interrupt\n"
+        self.assertEqual(self.state(), "working")
+        self.set("waiting finished responding\n")                      # its next turn ends, no shells
+        self.pane = "PR opened\n  ⏵⏵ bypass permissions on\n"
+        self.assertEqual(hb.worker_state("proj")[:2], ("finished", ""))
+        self.assertFalse((self.wd / "bgidle.json").exists())
+
+    def test_server_left_running_idle_counts_as_done(self):
+        self.pane = "PR opened\n  ⏵⏵ bypass permissions on · 1 shell · ↓ to manage\n"
+        self.assertEqual(self.state(), "working")
+        self.age_idle()
+        st, detail, _ = hb.worker_state("proj")
+        self.assertEqual((st, detail), ("finished", "done (1 background shell(s) still running)"))
 
     def test_esc_to_interrupt_on_screen_means_working_although_stop_fired(self):
         self.screen = "● thinking\n  ⏵⏵ bypass permissions on · esc to interrupt\n"

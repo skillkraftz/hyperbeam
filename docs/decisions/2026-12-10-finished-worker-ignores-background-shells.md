@@ -1,6 +1,7 @@
 ---
 id: 2026-12-10-finished-worker-ignores-background-shells
-status: implemented
+status: superseded
+collapsed_into: 2026-12-10-wait-for-workers-own-background-run
 topic: workers
 prs: []
 ---

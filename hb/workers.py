@@ -79,6 +79,25 @@ def background_count(name):
     return sum(int(n) for n in re.findall(r"(\d+) (?:shells?|monitors?|background)", m.group(0), re.I)) if m else 0
 
 
+BG_IDLE = 180                                            # seconds a pane with background shells must stay unchanged before the worker counts as done
+
+
+def background_idle(name):
+    """True when the pane (with background shells listed) has not changed for BG_IDLE seconds. A worker often ends its turn to wait for its own background test run:
+    Claude Code wakes it when that ends, so the shells alone do not mean done. The clock is in worker/bgidle.json (worker_state is polled by separate processes)."""
+    f = project_dir(name) / "worker" / "bgidle.json"
+    sig = hashlib.md5(pane_tail(f"={worker_sess(name)}:", 50).encode()).hexdigest()
+    now = time.time()
+    try:
+        d = json.loads(f.read_text())
+    except (OSError, ValueError):
+        d = {}
+    if d.get("sig") != sig:
+        d = {"sig": sig, "since": now}
+        f.write_text(json.dumps(d))
+    return now - d["since"] >= BG_IDLE
+
+
 def worker_state(name):
     """('working'|'finished'|'blocked'|'ended'|'dead'|'none', detail, started.json) from the worker's hook state file and its session."""
     try:
@@ -94,8 +113,13 @@ def worker_state(name):
             return "working", "sent feedback not yet taken by Claude (an older Stop is not its answer)", rec
         if pane_working(worker_sess(name)):
             return "working", "Claude is still working (esc to interrupt on screen)", rec
-        n = background_count(name)                       # the turn ended: background shells are left over, not work
-        return "finished", f"done ({n} background shell(s) still running)" if n else "", rec
+        n = background_count(name)
+        if not n:
+            (project_dir(name) / "worker" / "bgidle.json").unlink(missing_ok=True)
+            return "finished", "", rec
+        if background_idle(name):                         # a server left running: the turn ended and nothing happens any more
+            return "finished", f"done ({n} background shell(s) still running)", rec
+        return "working", f"waiting on {n} background shell(s) (Claude is woken when they end; done after {BG_IDLE // 60} min idle)", rec
     if txt.startswith("waiting"):
         return "blocked", txt[len("waiting"):].strip(), rec
     if not session_exists(worker_sess(name)):
