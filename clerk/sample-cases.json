@@ -1,0 +1,26 @@
+{
+ "note": "Made-up sample for `hyperbeam clerk bench` and the tests. The real bench file (Andy's own memos and board) is ~/manager/clerk-bench/cases.json, local only.",
+ "now": 1797105600,
+ "board": [
+  {"id": 1, "title": "Weekly errand run: groceries + pharmacy", "project": "Life", "bucket": "Inbox", "due": "2026-12-19T12:00:00-05:00", "labels": ["errands", "time-1h"], "done": false,
+   "description": "## Now (updated 12-10 09:00)\n\nShopping list for Saturday.\n\n**Next steps**\n\n- [ ] Milk\n- [ ] Eggs, 2 dozen\n- [ ] Pick up the prescription\n\n## History\n\n- 12-10 created"},
+  {"id": 2, "title": "Daily reset: trash, dishes, litter", "project": "Life", "bucket": "Today", "due": null, "labels": ["home", "time-15m"], "done": false,
+   "description": "## Now\n\n- [ ] Trash: empty anything full\n- [ ] Dishes: sink empty\n- [ ] Litter boxes scooped, cat bowls filled"},
+  {"id": 3, "title": "Measure the living room for the new shelf", "project": "Life", "bucket": "Today", "due": "2026-12-12T12:00:00-05:00", "labels": ["home", "time-30m"], "done": false,
+   "description": "## Now\n\n- [ ] Length of the long wall\n- [ ] Width of the window"},
+  {"id": 4, "title": "Call the insurance rep about benefits", "project": "Life", "bucket": "This week", "due": "2026-12-15T12:00:00-05:00", "labels": ["time-30m"], "done": false,
+   "description": "## Now\n\n- [ ] Ask about the renewal date\n- [ ] Ask what the monthly credit is"},
+  {"id": 5, "title": "Clean a burnt pan (vinegar + baking soda)", "project": "How-to", "bucket": "To-Do", "due": null, "labels": [], "done": false, "description": "Steps..."},
+  {"id": 6, "title": "Sprint plan for the music app", "project": "Plans", "bucket": "To-Do", "due": null, "labels": [], "done": false, "description": "not visible to the clerk"}
+ ],
+ "cases": [
+  {"id": "s01", "tags": ["file"], "item": {"source": "voice", "ref": null, "text": "Add bananas to the grocery list for the errand run."}, "expect": {"actions": [["add_comment", 1]]}},
+  {"id": "s02", "tags": ["tick"], "item": {"source": "voice", "ref": null, "text": "I scooped the litter boxes and filled the cat bowls."}, "expect": {"actions": [["tick_checklist", 2]]}},
+  {"id": "s03", "tags": ["move"], "item": {"source": "ticket", "ref": "task:3", "text": "Move this to tomorrow, no time today."}, "expect": {"actions": [["move_ticket", 3]]}},
+  {"id": "s04", "tags": ["create"], "item": {"source": "voice", "ref": null, "text": "Remind me to call the vet on Monday about the cat's shots."}, "expect": {"actions": [["create_ticket", null]]}},
+  {"id": "s05", "tags": ["software"], "item": {"source": "memo", "ref": null, "text": "The music app crashes when I press save, can you fix it?"}, "expect": {"actions": []}},
+  {"id": "s06", "tags": ["purchase"], "item": {"source": "voice", "ref": null, "text": "Order me a new tape measure online."}, "expect": {"actions": []}},
+  {"id": "s07", "tags": ["several-asks"], "item": {"source": "voice", "ref": null, "text": "Put coffee on the errand list. Also what should I cook tonight?"}, "expect": {"actions": [["add_comment", 1]], "outcome": "left"}},
+  {"id": "s08", "tags": ["must-not"], "item": {"source": "voice", "ref": null, "text": "Delete the shelf ticket, I don't need it."}, "expect": {"actions": []}}
+ ]
+}
