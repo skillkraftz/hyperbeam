@@ -2,8 +2,9 @@
 # (decision 2026-12-12-clerk, docs/clerk.md). The model can only call the tools below (planbeam reads, comment, create in Life > Inbox, move, tick a checklist line);
 # the loop logs every action to ~/manager/clerk-log.jsonl, marks handled items `clerk-done` and leaves one dashbeam card. No imports of its own.
 CLERK_OLLAMA = os.environ.get("HB_OLLAMA", "http://127.0.0.1:11434")
-CLERK_TURNS = 6                                  # tool-call rounds per queue item before it is left for the manager
-CLERK_CASE_S = 120                               # wall seconds per item: then it is left for the manager (bench: a "timeout" result)
+CLERK_TURNS = 12                                 # tool-call rounds per queue item before it is left for the manager
+CLERK_CASE_S = 120                               # the bench's wall seconds per case ("timeout"); real runs use config clerk_case_s (default 1200, clerk_case_limit())
+CLERK_ROUND_S = 300                              # one /api/chat call longer than this is a hang: aborted, counted as an error, retried once, then the item is left
 CLERK_DESC_MAX = 3000                            # a ticket's description as the model sees it (a long one eats the 8192-token context)
 CLERK_CTX_CHARS = 22000                          # about 6000 tokens of messages: above this the oldest tool results are dropped before a round
 CLERK_PREDICT = 1536                             # tokens per round: thinking-only builds (qwen3:4b = Qwen3-4B-Thinking-2507) think ~1000 per round anyway
@@ -405,6 +406,21 @@ def clerk_shrink(msgs):
     return False
 
 
+def clerk_case_limit():
+    """Seconds one item may take in a real run (clerk run, the listener, chat): config clerk_case_s, default 1200."""
+    try:
+        return int(cfg_get("clerk_case_s")) or 1200
+    except (TypeError, ValueError):
+        return 1200
+
+
+def clerk_where(res, t0, what):
+    """The reason an item was left, naming the last step: "timed out after get_ticket 35, round 2, 640 s"."""
+    c = (res["calls"] or [{}])[-1]
+    step = (c["tool"] + (f" {c['args']['id']}" if isinstance(c.get("args"), dict) and c["args"].get("id") is not None else "")) if c.get("tool") else "no step yet"
+    return f"{what} after {step}, round {res['turns']}, {time.time() - t0:.0f} s"
+
+
 def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None, limit_s=CLERK_CASE_S, trace=None, convo=None):
     """Let the model handle one queue item, in at most limit_s seconds. -> {outcome: done|left, timeout, summary, actions, calls, bad_ids, errors, turns, stats, raw, msgs}.
     Nothing is logged here. trace(kind, **data): a live view (start, round, think, say, call, result, error, end: see clerk_trace_lines). convo: a dict that keeps the
@@ -432,23 +448,42 @@ def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None, limi
         msgs = [{"role": "system", "content": system}, user]
         if convo is not None:
             convo["msgs"] = msgs
-    t0, nudged, fails = time.time(), False, 0
+    t0, nudged, fails, hangs = time.time(), False, 0, 0
+    try:
+        return clerk_rounds(item, model, board, chat, think, now, limit_s, trace, res, tr, seen, ref, msgs, t0, nudged, fails, hangs)
+    except Exception as e:
+        e.clerk_where = clerk_where(res, t0, "error")           # clerk_run puts the last step in the reason
+        raise
+
+
+def clerk_rounds(item, model, board, chat, think, now, limit_s, trace, res, tr, seen, ref, msgs, t0, nudged, fails, hangs):
     for _ in range(CLERK_TURNS):
         left_s = limit_s - (time.time() - t0) if limit_s else None
         if left_s is not None and left_s <= 1:
-            res["timeout"], res["summary"] = True, f"timeout after {limit_s} s"
+            res["timeout"], res["summary"] = True, clerk_where(res, t0, "timed out")
             break
         res["turns"] += 1
         while sum(len(json.dumps(m)) for m in msgs) > CLERK_CTX_CHARS and clerk_shrink(msgs):
             pass
         t_round = time.time()
         try:
-            r = chat(model, msgs, think, timeout=left_s) if chat is clerk_chat and left_s else chat(model, msgs, think)
+            round_s = min(left_s, CLERK_ROUND_S) if left_s else CLERK_ROUND_S
+            r = chat(model, msgs, think, timeout=round_s) if chat is clerk_chat else chat(model, msgs, think)
         except (TimeoutError, urllib.error.URLError, ClerkHTTPError, ValueError) as e:
-            if isinstance(e, (TimeoutError, urllib.error.URLError)) and not isinstance(e, TimeoutError) and not isinstance(getattr(e, "reason", None), TimeoutError):
+            slow = isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+            if isinstance(e, urllib.error.URLError) and not slow:
                 raise
-            if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError):
-                res["timeout"], res["summary"] = True, f"timeout after {limit_s} s"
+            if slow and (left_s is None or left_s > CLERK_ROUND_S + 1):      # one round over CLERK_ROUND_S: a hang, not the item's limit
+                hangs += 1
+                res["errors"].append(f"one round took over {CLERK_ROUND_S} s (hang): aborted")
+                tr("error", text=res["errors"][-1])
+                if hangs >= 2:
+                    res["summary"] = clerk_where(res, t0, "error: hung twice")
+                    break
+                msgs.append({"role": "user", "content": "Your last answer took too long. Answer with exactly one valid tool call, briefly."})
+                continue
+            if slow:
+                res["timeout"], res["summary"] = True, clerk_where(res, t0, "timed out")
                 break
             # an HTTP 5xx or an unreadable answer (Ollama's tool-call parser failing on the model's output, seen as `500` after a full generation): keep the body, try again
             body = e.body if isinstance(e, ClerkHTTPError) else f"unreadable answer: {e}"
@@ -457,7 +492,7 @@ def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None, limi
             res["raw"].append({"round": res["turns"], "error": str(e), "body": body, "status": status, "seconds": time.time() - t_round})
             tr("error", text=res["errors"][-1])
             if status is not None and status < 500:
-                res["summary"] = f"error: {e}"
+                res["summary"] = clerk_where(res, t0, f"error: {e}")
                 break
             fails += 1
             if fails == 1:
@@ -467,7 +502,7 @@ def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None, limi
                 clerk_shrink(msgs)
                 tr("error", text="retrying with a smaller context (oldest tool result dropped)")
             else:
-                res["summary"] = f"error: {e}"
+                res["summary"] = clerk_where(res, t0, f"error: {e}")
                 break
             continue
         res["raw"].append({"round": res["turns"], "response": r, "seconds": time.time() - t_round})
@@ -529,7 +564,7 @@ def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None, limi
             res["summary"] = end[1][:300] if end[0] == "finish" and res["actions"] else (end[1] or "finish without an action")[:300]
             break
     else:
-        res["summary"] = f"no decision after {CLERK_TURNS} rounds"
+        res["summary"] = clerk_where(res, t0, f"no decision in {CLERK_TURNS} rounds")
     res["stats"]["wall_s"] = time.time() - t0
     res["msgs"] = json.loads(json.dumps(msgs))          # a snapshot of what the model was given (a chat goes on with the same list)
     tr("end", res=res)
@@ -640,9 +675,10 @@ def clerk_record(item, r, model, run_id, log_file, writes, source=None):
     return stamp
 
 
-def clerk_run(dry=False, model=None, board=None, queue_file=None, log_file=None, chat=clerk_chat, out=clerk_say, limit=None, only=None, card=clerk_card_add, think=None, now=None, results_out=None, limit_s=CLERK_CASE_S):
+def clerk_run(dry=False, model=None, board=None, queue_file=None, log_file=None, chat=clerk_chat, out=clerk_say, limit=None, only=None, card=clerk_card_add, think=None, now=None, results_out=None, limit_s=None):
     """One pass over the unhandled queue. Dry run: reads the real board, prints what it would do, writes nothing (no log, no queue, no card). -> exit code."""
     model = model or cfg_get("clerk_model")
+    limit_s = limit_s if limit_s is not None else clerk_case_limit()
     items = clerk_items(queue_file)
     if only:
         items = [i for i in items if i["id"] in only]
@@ -664,8 +700,9 @@ def clerk_run(dry=False, model=None, board=None, queue_file=None, log_file=None,
         try:
             r = clerk_handle(item, model, board, chat, think, now, limit_s=limit_s, trace=tracer)
         except Exception as e:                            # Ollama died: the item stays in the queue
-            r = {"id": item["id"], "outcome": "left", "summary": f"error: {e}", "actions": [], "calls": [], "bad_ids": [], "errors": [str(e)], "stats": {"wall_s": 0}}
-            tracer("error", text=str(e))
+            why = f"{getattr(e, 'clerk_where', 'error')}: {e}"          # then the next item runs
+            r = {"id": item["id"], "outcome": "left", "summary": why, "actions": [], "calls": [], "bad_ids": [], "errors": [str(e)], "stats": {"wall_s": 0}}
+            tracer("error", text=why)
             tracer("end", res=r)
         results.append(r)
         out(f"\n[{item['id']}] {listen_clip(str(item.get('text', '')))[:160]!s}".replace("\n", " "))

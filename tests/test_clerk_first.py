@@ -14,6 +14,7 @@ from test_clerk import NOW, board, script
 class First(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
+        self.claude_out = (True, "test")             # most tests model Claude being out: unstarted items wait for the clerk
         self.q, self.log = self.d / "queue.jsonl", self.d / "clerk-log.jsonl"
         self.q.write_text("".join(json.dumps(x) + "\n" for x in [
             {"id": "q-a", "source": "voice", "text": "add bananas to the errand list", "status": "new"},
@@ -21,10 +22,10 @@ class First(unittest.TestCase):
             {"id": "q-c", "source": "card", "ref": "card:c-1", "text": "yes go", "status": "new"}]))
         self.state = {"memos": [], "comments": [], "queue": [], "seeded": True}
         self.cards, self.closed, self.pasted = [], [], []
-        self.job = {"lock": threading.Lock(), "thread": None, "inflight": set(), "out": []}
+        self.job = {"lock": threading.Lock(), "thread": None, "inflight": set(), "out": [], "current": None, "released": set()}
         self.patches = [mock.patch.object(hb, "DATA_DIR", self.d / "data"), mock.patch.object(hb, "load_cfg", return_value={}),
                         mock.patch.object(hb, "CLERK_LOG", lambda: self.log), mock.patch.object(hb, "CLERK_TRACE", lambda: self.d / "clerk-trace.log"),mock.patch.object(hb, "listen_pane", return_value="%1"),
-                        mock.patch.object(hb, "pane_ready", return_value=True), mock.patch.object(hb, "paste_to", lambda p, t: self.pasted.append(t))]
+                        mock.patch.object(hb, "clerk_claude_out", lambda *x: self.claude_out), mock.patch.object(hb, "pane_ready", return_value=True), mock.patch.object(hb, "paste_to", lambda p, t: self.pasted.append(t))]
         for p in self.patches:
             p.start()
 
@@ -129,6 +130,29 @@ class First(unittest.TestCase):
         self.assertTrue(self.once(clerk=self.clerk()))                 # the manager is back: pasted with the clerk's notes
         self.assertIn("timeout after 120 s", self.pasted[0])
         self.assertIn("[q-b]", self.pasted[0])
+
+    def test_claude_in_unstarted_items_go_to_the_manager_while_the_clerk_is_on_a_long_one(self):
+        """A long item holds only itself: the others are pasted at once and the clerk skips them."""
+        self.claude_out = (False, "in")
+        gate, started = threading.Event(), threading.Event()
+        real = hb.clerk_handle
+
+        def handle(item, model, b, chat=None, think=None, now=None, limit_s=None, **kw):
+            if item["id"] == "q-a":
+                started.set()
+                gate.wait(10)
+            return real(item, model, b, chat, think, now, limit_s, **kw)
+        with mock.patch.object(hb, "clerk_handle", handle):
+            self.assertTrue(self.once(clerk=self.clerk()))
+            self.assertIn("[q-b]", self.pasted[0])                     # not started: the manager has it now
+            self.assertIn("[q-c]", self.pasted[0])
+            self.assertNotIn("[q-a]", self.pasted[0])                  # the clerk's
+            started.wait(5)
+            gate.set()
+            self.settle()
+            self.once(clerk=self.clerk())
+        self.assertEqual(self.job["current"], None)
+        self.assertEqual(hb.listen_load()["queue"], ["q-b", "q-c"])    # q-b was never given to the model
 
     def test_one_card_a_day_merged(self):
         st = self.state
