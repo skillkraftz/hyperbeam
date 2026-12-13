@@ -12,6 +12,7 @@ One line each. A PR that finishes an item moves it to Done (PR number, decision 
 - Compact local context, next step (the CLAUDE.md trim is done, PR #27): trim the other projects' CLAUDE.md the same way (dotwork 13 KB); generated per-project `.hyperbeam/MAP.md` (file map, recent changes, open PR) so a session reads one file.
 - Merge-time docs gate (stale docs: ask Claude to update / merge anyway), "Mark docs reviewed" snooze for the stale-docs note, a Promote prompt that rewrites a settled prototype's README for an end user.
 - Docker in the lab: works for single containers and host-network compose (docs/PODMAN.md); compose's own networks need `sudo loginctl enable-linger hblab` (untested) when a project needs them.
+- The clerk, next steps (after Andy has watched `hyperbeam clerk run --dry-run`): start it by itself when Claude is out (`--when-claude-out` from the listener or a timer); the listener hands `clerk-done` items to the manager when Claude is back.
 - Exporting the parts: the machine keeps every record; a reference-carrying summary is what Claude reads when it needs context.
 
 ## Done

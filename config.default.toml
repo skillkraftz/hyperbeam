@@ -13,3 +13,5 @@ listen_projects = ["Life", "Plans"]
 shift_afternoon = "12:30-17:30"
 shift_night = "02:00-06:00"
 shift_stop_usage = 95
+# The local Ollama model `hyperbeam clerk run` uses (docs/clerk.md has the comparison; `hyperbeam clerk bench` reruns it).
+clerk_model = "gpt-oss:20b"

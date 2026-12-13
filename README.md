@@ -83,6 +83,9 @@ A user timer (`hyperbeam-pace.timer`, every 15 min, set up by `hyperbeam update`
 - Data older than 2 h: nothing is sent (logged once in `listen.log`).
 - `hyperbeam pace --dry` prints the numbers and what it would send, and sends nothing.
 
+## When Claude is out: the clerk (`hyperbeam clerk`)
+`hyperbeam clerk run --dry-run` lets a local Ollama model look at the unhandled queue and print what it would file on planbeam (a comment, a new Life ticket in the Inbox, a move, a ticked checklist line); without `--dry-run` it does it, marks those items `clerk-done` for the manager to re-check, logs every action to `~/manager/clerk-log.jsonl` and leaves one "Clerk did N things" card. Anything unclear, about software, money, buying, court or a question stays in the queue. Only by hand for now; `--when-claude-out` exits unless Claude's usage is at its limit. `hyperbeam clerk bench` compares the installed models (docs/clerk.md has the results and which model to trust with what).
+
 ## The manager's shifts (`hyperbeam shift`, `hyperbeam night`)
 The manager works two shifts of its own: the **afternoon** (12:30-17:30: proposals, designs and questions for tonight's items, ending with one "Tonight's list" question card you answer in the evening) and the **night** (02:00-06:00: the night list, your goals, tomorrow's plan, cleanup, approved project work; one report card in the morning). Timers paste a `[shift]` prompt into the main manager pane when it is idle; a shift also stops when the 5-hour usage reaches 95% (it is about to block) or the week is 10+ points over its line.
 - `hyperbeam night add buy a new filter` puts an item on the night list (`~/manager/night.md`); a planbeam ticket labelled `night` counts too. A phone memo or card reply starting `night:` does the same through the manager.
