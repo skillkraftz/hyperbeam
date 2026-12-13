@@ -2,7 +2,7 @@
 id: 2026-12-12-clerk-chat
 status: implemented
 topic: manager
-prs: []
+prs: [134]
 supersedes: []
 ---
 
