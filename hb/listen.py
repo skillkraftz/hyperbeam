@@ -17,7 +17,8 @@ def listen_load():
         d = json.loads(listen_state_file().read_text())
     except Exception:
         d = {}
-    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0, **({"waiting_logged": True} if d.get("waiting_logged") else {})}
+    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0, **({"waiting_logged": True} if d.get("waiting_logged") else {}),
+            **{k: d[k] for k in ("clerk_tried", "clerk_card", "clerk_skip_logged") if d.get(k)}}
 
 
 def listen_save(d):
@@ -74,7 +75,8 @@ def queue_line(q):
         head = "voice memo"
     else:
         head = (src or "memo") + (f" ({ref})" if ref else "")
-    return f"[{q['id']}] {head}: " + listen_clip(str(q.get("text", ""))).replace("\n", "\n  ")
+    note = f"\n  (clerk looked at it and left it: {q['clerk_left']})" if q.get("clerk_left") else ""
+    return f"[{q['id']}] {head}: " + listen_clip(str(q.get("text", ""))).replace("\n", "\n  ") + note
 
 
 def strip_html(s):
@@ -187,7 +189,72 @@ def paste_to(pane, text):
     tmux("send-keys", "-t", pane, "Enter")
 
 
-def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print, queue_file=None):
+def listen_clerk_card(state, results, model, card=None, close=None):
+    """One open "Clerk did N things" card per day: the day's results are kept in the listener state; a later batch closes today's card and adds one that lists everything."""
+    day = datetime.date.today().isoformat()
+    c = state.get("clerk_card") or {}
+    if c.get("date") != day:
+        c = {"date": day, "card": None, "results": []}
+    c["results"] += [{k: r[k] for k in ("id", "outcome", "summary", "actions")} for r in results]
+    acts = [a for r in c["results"] for a in r["actions"]]
+    state["clerk_card"] = c
+    if not acts:
+        return
+    refs = list(dict.fromkeys(a["ticket"] for a in acts if a["ticket"] > 0))
+    title = f"Clerk did {len(acts)} thing{'s' if len(acts) != 1 else ''}"
+    if c["card"]:
+        try:
+            (close or (lambda i: subprocess.run(["dashbeam", "card", "close", i, "--by", "manager", "--status", "dismissed", "--note", "merged into the newer clerk card"],
+                                                capture_output=True, text=True, timeout=30)))(c["card"])
+        except Exception as e:
+            listen_log(f"clerk card close: {e}")
+    try:
+        out = (card or clerk_card_add)(title, clerk_card_text(c["results"], model), refs)
+        m = re.search(r"c-[\w-]+", out or "")
+        c["card"] = m.group(0) if m else None
+    except Exception as e:
+        listen_log(f"clerk card: {e}")
+
+
+def listen_clerk_first(queue, state, queue_file, board=None, chat=None, card=None, close=None):
+    """clerk_first (config): let the local clerk try each new queue item before the manager sees it, one at a time (120 s cap each). Items it files are `clerk-done` in the queue
+    and drop out of the list; the others get q["clerk_left"] (the reason) for the message. Items tried once are not tried again. Ollama down or model missing: one log line, skipped. -> the items left."""
+    tried = state.setdefault("clerk_tried", {})
+    ids = [q["id"] for q in clerk_items(queue_file) if str(q["id"]) not in tried and any(str(x["id"]) == str(q["id"]) for x in queue)]
+    if ids:
+        model = cfg_get("clerk_model")
+        bad = None if board is not None else clerk_model_ok(model)
+        if bad:
+            if state.get("clerk_skip_logged") != bad:                 # one line per cause, not one per poll
+                state["clerk_skip_logged"] = bad
+                listen_log(f"clerk first: skipped ({bad})")
+            ids = []
+        else:
+            state.pop("clerk_skip_logged", None)
+    results = []
+    if ids:
+        kw = {"chat": chat} if chat else {}
+        try:
+            clerk_run(False, model, board or ClerkPlanbeam(), queue_file, None, out=lambda s: None, only=set(ids), card=lambda *a: "", results_out=results, **kw)
+        except Exception as e:
+            listen_log(f"clerk first: error: {e}")
+        for r in results:
+            tried[str(r["id"])] = r["summary"] or "left"
+        listen_log(f"clerk first: {sum(r['outcome'] == 'done' for r in results)} filed, {sum(r['outcome'] != 'done' for r in results)} left")
+        if any(r["actions"] for r in results):
+            listen_clerk_card(state, results, model, card, close)
+    done = {str(r["id"]) for r in results if r["outcome"] == "done"}
+    out = []
+    for q in queue:
+        if str(q["id"]) in done:
+            continue
+        if str(q["id"]) in tried:
+            q = {**q, "clerk_left": tried[str(q["id"])]}
+        out.append(q)
+    return out
+
+
+def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print, queue_file=None, clerk=None):
     """One check. -> True if something was delivered (or printed). New items count as delivered only after the paste."""
     memos_file = memos_file or Path.home() / "manager" / "memos.md"
     queue_file = queue_file or Path.home() / "manager" / "queue.jsonl"
@@ -198,6 +265,11 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
     for e in errs:
         listen_log(e)
         say(f"listen: {e}")
+    if queue and not dry_run and cfg_get("clerk_first"):    # config clerk_first: the clerk tries first (docs/clerk.md); a function of ours for the tests
+        try:
+            queue = (clerk or listen_clerk_first)(queue, state, queue_file)
+        except Exception as e:
+            listen_log(f"clerk first: error: {e}")
     if not dry_run:
         listen_save(state)           # keeps the first-run seeding
     if not memos and not comments and not queue:

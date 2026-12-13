@@ -16,6 +16,17 @@ hyperbeam clerk bench --models qwen3:4b --think off --limit 5
 
 The model comes from `clerk_model` in `~/.config/hyperbeam/config.toml` (default below). Ollama runs as the system service on 127.0.0.1:11434; the clerk never starts or installs it. Nothing leaves the machine.
 
+## First pass: the clerk tries every new item before the manager (`clerk_first`)
+
+`hyperbeam listen` (the service) runs the clerk on each new queue item before it pastes anything to the manager. The switch is `clerk_first` (default `true`, `config.default.toml`; read in `listen_once`, `hb/listen.py`, and the default in `DEFAULTS`, `hb/config.py`). Turn it off with `clerk_first = false` in `~/.config/hyperbeam/config.toml`: every item then goes straight to the manager, as before.
+
+- One item at a time, the real run (the same `clerk_run` as `hyperbeam clerk run`), at most 120 s per item. It also runs while the manager pane is busy; an item is tried once.
+- Filed items become `clerk-done` and are not pasted. Everything else (left, timeout, error) is pasted as usual with a line `(clerk looked at it and left it: REASON)`, so the manager does not repeat the search. Card replies and close notes never go to the clerk, and get no note.
+- Ollama down or the model missing: the clerk is skipped, one line in `listen.log`, and the items go to the manager at once.
+- One open card per day, "Clerk did N things", lists every action of the day with ticket links, the clerk-done ids and the ones left. A new batch closes the earlier card (dismissed, "merged") and adds one with the whole day, so there is one to check and undo. `clerk-log.jsonl` is unchanged.
+- Ticket comments that arrive by the planbeam poll (not the queue) are not the clerk's; only queue items are (those are what the clerk's tools handle: a comment on a Life ticket in the queue is, as in `clerk run`).
+- To see it work: dictate one small memo ("add bananas to the errand list"); within about a minute it is a comment or ticket, and the card says what it did. `hyperbeam listen --dry-run` shows what waits (it never runs the clerk).
+
 ## What it can do (and nothing else)
 
 The model sees one queue item at a time and can call only these tools:
