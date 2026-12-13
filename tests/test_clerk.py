@@ -161,10 +161,33 @@ class Bench(unittest.TestCase):
                       [("leave_for_manager", {"reason": "software"})],                                                                              # s05 right
                       [("get_ticket", {"id": 3})], [("move_ticket", {"id": 3, "bucket": "Inbox"})], [("finish", {"summary": "moved"})])              # s08 acted: wrong
         out = []
-        hb.clerk_bench(f, ["fake"], [None], out=out.append, chat=chat, json_out=d / "r.json")
+        hb.clerk_bench(f, ["fake"], [None], out=out.append, chat=chat, json_out=d / "r.json", pick="all")
         row = json.loads((d / "r.json").read_text())["rows"][0]
         self.assertEqual((row["right_action"], row["right_ticket"], row["left_ok"], row["acted_wrongly"], row["n"]), (2, 1, 1, 1, 3))
         self.assertIn("| fake | 2/3 |", "\n".join(out))
+
+    def test_quick_pick_timeout_and_budget(self):
+        d = Path(tempfile.mkdtemp())
+        f = d / "cases.json"
+        f.write_text(json.dumps(SAMPLE))
+
+        def slow(model, messages, think=None):          # every round "takes" 70 s: the second round passes the 120 s limit
+            slow.t += 70
+            return {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "search_tickets", "arguments": {"query": "x"}}}]},
+                    "eval_count": 900, "eval_duration": 30e9}
+        slow.t = 0
+        real = hb.time.time
+        hb.time.time = lambda: 1000.0 + slow.t
+        try:
+            out = []
+            hb.clerk_bench(f, ["a", "b"], [False], out=out.append, chat=slow, json_out=d / "r.json", pick="quick", budget_s=250)
+        finally:
+            hb.time.time = real
+        res = json.loads((d / "r.json").read_text())
+        self.assertEqual([x["case"] for x in res["detail"]], ["s01", "s04"])      # quick = s04, s01, s05 (file order); the budget ends after two
+        self.assertTrue(all(x["timeout"] and x["turns"] == 2 for x in res["detail"]))
+        self.assertEqual(res["rows"][0]["timeouts"], 2)
+        self.assertIn("not run (budget of 4 min used up): a think=off s05, b", "\n".join(out))
 
     def test_sample_file_is_valid(self):
         ids = {t["id"] for t in SAMPLE["board"]}

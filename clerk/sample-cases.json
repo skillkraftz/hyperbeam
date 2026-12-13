@@ -1,6 +1,8 @@
 {
  "note": "Made-up sample for `hyperbeam clerk bench` and the tests. The real bench file (Andy's own memos and board) is ~/manager/clerk-bench/cases.json, local only.",
  "now": 1797105600,
+ "quick": ["s04", "s01", "s05"],
+ "subset": ["s01", "s02", "s03", "s04", "s05"],
  "board": [
   {"id": 1, "title": "Weekly errand run: groceries + pharmacy", "project": "Life", "bucket": "Inbox", "due": "2026-12-19T12:00:00-05:00", "labels": ["errands", "time-1h"], "done": false,
    "description": "## Now (updated 12-10 09:00)\n\nShopping list for Saturday.\n\n**Next steps**\n\n- [ ] Milk\n- [ ] Eggs, 2 dozen\n- [ ] Pick up the prescription\n\n## History\n\n- 12-10 created"},

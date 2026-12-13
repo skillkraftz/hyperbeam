@@ -2,7 +2,9 @@
 # (decision 2026-12-12-clerk, docs/clerk.md). The model can only call the tools below (planbeam reads, comment, create in Life > Inbox, move, tick a checklist line);
 # the loop logs every action to ~/manager/clerk-log.jsonl, marks handled items `clerk-done` and leaves one dashbeam card. No imports of its own.
 CLERK_OLLAMA = os.environ.get("HB_OLLAMA", "http://127.0.0.1:11434")
-CLERK_TURNS = 8                                  # tool-call rounds per queue item before it is left for the manager
+CLERK_TURNS = 6                                  # tool-call rounds per queue item before it is left for the manager
+CLERK_CASE_S = 120                               # wall seconds per item: then it is left for the manager (bench: a "timeout" result)
+CLERK_PREDICT = 1536                             # tokens per round: thinking-only builds (qwen3:4b = Qwen3-4B-Thinking-2507) think ~1000 per round anyway
 CLERK_PROJECTS = ("Life", "How-to", "Ideas")     # what search_tickets sees; writes only on Life
 CLERK_BUCKETS = ("Inbox", "Today", "This week")
 CLERK_TIME_LABELS = ("time-15m", "time-30m", "time-1h")
@@ -299,11 +301,20 @@ def clerk_ollama(path, body, timeout=900):
         return json.loads(r.read())
 
 
-def clerk_chat(model, messages, think=None):
-    body = {"model": model, "messages": messages, "tools": clerk_tools(), "stream": False, "keep_alive": "15m", "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 4096}}   # a cap per round: a runaway think ends instead of hanging
+def clerk_think_arg(model, think):
+    """gpt-oss cannot switch thinking off, only down: False -> "low"."""
+    if think is False and model.startswith("gpt-oss"):
+        return "low"
+    return think
+
+
+def clerk_chat(model, messages, think=None, timeout=900):
+    # keep_alive: the model stays loaded between items, so loading is paid once; num_ctx 8192 holds the ~1800-token prompt + tools and a few rounds
+    body = {"model": model, "messages": messages, "tools": clerk_tools(), "stream": False, "keep_alive": "30m",
+            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": CLERK_PREDICT}}
     if think is not None:
-        body["think"] = think
-    return clerk_ollama("/api/chat", body)
+        body["think"] = clerk_think_arg(model, think)
+    return clerk_ollama("/api/chat", body, timeout=timeout)
 
 
 def clerk_strip_think(s):
@@ -326,9 +337,10 @@ def clerk_item_text(item):
     return f"{head}, at {item.get('at') or '?'}):\n\n{str(item.get('text', ''))[:4000]}"
 
 
-def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None):
-    """Let the model handle one queue item. -> {outcome: done|left, summary, actions, calls, bad_ids, errors, turns, stats}. Nothing is logged here."""
-    res = {"id": item["id"], "outcome": "left", "summary": "", "actions": [], "calls": [], "bad_ids": [], "errors": [], "turns": 0,
+def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None, limit_s=CLERK_CASE_S):
+    """Let the model handle one queue item, in at most limit_s seconds. -> {outcome: done|left, timeout, summary, actions, calls, bad_ids, errors, turns, stats}.
+    Nothing is logged here."""
+    res = {"id": item["id"], "outcome": "left", "timeout": False, "summary": "", "actions": [], "calls": [], "bad_ids": [], "errors": [], "turns": 0,
            "stats": {"eval": 0, "eval_s": 0.0, "prompt": 0, "prompt_s": 0.0, "load_s": 0.0, "think_chars": 0, "wall_s": 0.0}}
     seen, ctx = set(), []
     ref = str(item.get("ref") or "")
@@ -340,11 +352,22 @@ def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None):
     hits = clerk_search(board.tasks(), str(item.get("text", ""))[:1500], n=6)
     seen.update(h["id"] for h in hits)
     ctx.append("Possible tickets (a search on the item's words; may be unrelated): " + (json.dumps(hits, ensure_ascii=False) if hits else "none"))
-    msgs = [{"role": "system", "content": clerk_system(now)}, {"role": "user", "content": clerk_item_text(item) + "\n\n" + "\n\n".join(ctx)}]
+    system = clerk_system(now) + ("\n/no_think" if think is False and model.startswith("qwen3") else "")    # hybrid qwen3 builds honour it; Thinking-2507 ones do not
+    msgs = [{"role": "system", "content": system}, {"role": "user", "content": clerk_item_text(item) + "\n\n" + "\n\n".join(ctx)}]
     t0, nudged = time.time(), False
     for _ in range(CLERK_TURNS):
+        left_s = limit_s - (time.time() - t0) if limit_s else None
+        if left_s is not None and left_s <= 1:
+            res["timeout"], res["summary"] = True, f"timeout after {limit_s} s"
+            break
         res["turns"] += 1
-        r = chat(model, msgs, think)
+        try:
+            r = chat(model, msgs, think, timeout=left_s) if chat is clerk_chat and left_s else chat(model, msgs, think)
+        except (TimeoutError, urllib.error.URLError) as e:
+            if not isinstance(e, TimeoutError) and not isinstance(getattr(e, "reason", None), TimeoutError):
+                raise
+            res["timeout"], res["summary"] = True, f"timeout after {limit_s} s"
+            break
         st = res["stats"]
         st["eval"] += r.get("eval_count") or 0
         st["eval_s"] += (r.get("eval_duration") or 0) / 1e9
@@ -572,74 +595,114 @@ def clerk_score(case, r):
 
 
 def clerk_models():
+    """Installed models, smallest first (the bench runs them in this order, so a budget cuts the slow ones)."""
     try:
-        return [m["name"] for m in json.loads(urllib.request.urlopen(CLERK_OLLAMA + "/api/tags", timeout=5).read()).get("models", [])]
+        ms = json.loads(urllib.request.urlopen(CLERK_OLLAMA + "/api/tags", timeout=5).read()).get("models", [])
     except Exception:
         return []
+    return [m["name"] for m in sorted(ms, key=lambda m: m.get("size") or 0)]
 
 
-def clerk_can_think(model):
-    try:
-        return "thinking" in (clerk_ollama("/api/show", {"model": model}, timeout=30).get("capabilities") or [])
-    except Exception:
-        return False
+def clerk_probe(model):
+    """Unload, then a one-line prompt twice (thinking off): -> {load_s, gen_tps, tokens, wall_s (the warm one), thinks (it thought anyway)}. Leaves the model loaded."""
+    clerk_ollama("/api/generate", {"model": model, "keep_alive": 0})
+    rs = []
+    for _ in range(2):
+        t0 = time.time()
+        r = clerk_ollama("/api/chat", {"model": model, "stream": False, "think": clerk_think_arg(model, False), "keep_alive": "30m",
+                                       "messages": [{"role": "user", "content": "Say hi in one short sentence."}],
+                                       "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 1024}}, timeout=600)   # the clerk's num_ctx: no reload later
+        r["_wall"] = time.time() - t0
+        rs.append(r)
+    w = rs[1]
+    content = (w.get("message") or {}).get("content") or ""
+    return {"load_s": (rs[0].get("load_duration") or 0) / 1e9, "gen_tps": (w.get("eval_count") or 0) / max((w.get("eval_duration") or 0) / 1e9, 1e-9),
+            "tokens": w.get("eval_count") or 0, "wall_s": w["_wall"],
+            "thinks": bool((w.get("message") or {}).get("thinking")) or "</think>" in content or (w.get("eval_count") or 0) > 60}
 
 
-def clerk_bench(cases_path=None, models=None, thinks=None, limit=None, only=None, out=clerk_say, chat=clerk_chat, json_out=None, now=None):
-    """Run every case on a fresh copy of the bench board for each model (and with thinking off and on, where the model can think). Nothing real is touched.
-    Prints a markdown table and writes the details as JSON. -> exit code."""
+def clerk_pick(data, key, n):
+    """The cases named in data[key] (e.g. "quick": 3 ids, "subset": 5 ids), else the first n."""
+    want = data.get(key) or []
+    got = [c for c in data["cases"] if c["id"] in want]
+    return got or data["cases"][:n]
+
+
+def clerk_bench(cases_path=None, models=None, thinks=None, limit=None, only=None, out=clerk_say, chat=clerk_chat, json_out=None, now=None,
+                pick="subset", case_s=CLERK_CASE_S, budget_s=45 * 60):
+    """Run the cases on a fresh copy of the bench board, model after model (smallest first), thinking off unless asked. Nothing real is touched.
+    pick: "quick" (3 cases), "subset" (5), "all". Each model is loaded once (probe: load time, tok/s), then each case gets at most case_s seconds (else
+    "timeout"); after budget_s the remaining models/cases are skipped. Prints a markdown table and writes the details as JSON. -> exit code."""
     p, data = clerk_bench_load(cases_path)
-    cases = [c for c in data["cases"] if not only or c["id"] in only][:limit or None]
+    cases = data["cases"] if pick == "all" or only else clerk_pick(data, pick, 3 if pick == "quick" else 5)
+    cases = [c for c in cases if not only or c["id"] in only][:limit or None]
     now = now or data.get("now") or time.time()
     models = models or clerk_models()
     if not models:
         out("clerk bench: no models (is Ollama running? `ollama list`)")
         return 1
-    out(f"clerk bench: {len(cases)} cases from {p}, models: {', '.join(models)}")
-    rows, detail = [], []
+    t_start = time.time()
+    out(f"clerk bench: {len(cases)} cases ({pick}) from {p}, models: {', '.join(models)}; {case_s} s per case, budget {budget_s / 60:.0f} min")
+    rows, detail, skipped = [], [], []
     for model in models:
-        modes = thinks if thinks is not None else ([False, True] if chat is not clerk_chat or clerk_can_think(model) else [None])
-        load_s = 0.0
+        if time.time() - t_start > budget_s:
+            skipped.append(model)
+            continue
+        probe = {}
         if chat is clerk_chat:
             try:
-                clerk_ollama("/api/generate", {"model": model, "keep_alive": 0})          # unload first, so the load time is a cold load (from the page cache)
-                load_s = (clerk_ollama("/api/generate", {"model": model, "prompt": "", "keep_alive": "30m"}).get("load_duration") or 0) / 1e9
+                probe = clerk_probe(model)
             except Exception as e:
                 out(f"  {model}: cannot load ({e})")
                 continue
-        for think in modes:
+            out(f"  {model}: load {probe['load_s']:.1f} s, {probe['gen_tps']:.1f} tok/s, 'say hi' {probe['tokens']} tokens in {probe['wall_s']:.1f} s"
+                + (" (it thinks even with thinking off)" if probe["thinks"] else ""))
+        for think in thinks or [False]:
             label = f"{model}" + ("" if think is None else f" think={'on' if think else 'off'}")
             res = []
             for c in cases:
+                if time.time() - t_start > budget_s:
+                    skipped.append(f"{label} {c['id']}")
+                    continue
                 board = ClerkBoard(data["board"])
                 item = dict(c["item"], id=c["item"].get("id") or c["id"])
                 try:
-                    r = clerk_handle(item, model, board, chat, think, now)
+                    r = clerk_handle(item, model, board, chat, think, now, limit_s=case_s)
                 except Exception as e:
-                    r = {"id": item["id"], "outcome": "left", "summary": f"error: {e}", "actions": [], "calls": [], "bad_ids": [], "errors": [str(e)], "turns": 0,
+                    r = {"id": item["id"], "outcome": "left", "timeout": False, "summary": f"error: {e}", "actions": [], "calls": [], "bad_ids": [], "errors": [str(e)], "turns": 0,
                          "stats": {"eval": 0, "eval_s": 0, "prompt": 0, "prompt_s": 0, "load_s": 0, "think_chars": 0, "wall_s": 0}}
                 sc = clerk_score(c, r)
                 res.append((c, r, sc))
-                mark = "ok" if sc["action"] and sc["ticket"] else "WRONG"
-                out(f"  {label} {c['id']}: {mark} {r['outcome']} {[a['tool'] + ':' + str(a['ticket']) for a in r['actions']]} {r['stats']['wall_s']:.0f}s")
-                detail.append({"model": label, "case": c["id"], "tags": c.get("tags", []), "expect": c["expect"], "score": sc,
-                               "outcome": r["outcome"], "summary": r["summary"], "actions": r["actions"], "calls": r["calls"], "errors": r["errors"], "stats": r["stats"]})
-            n = len(res) or 1
+                mark = "TIMEOUT" if r.get("timeout") else "ok" if sc["action"] and sc["ticket"] else "WRONG"
+                out(f"  {label} {c['id']}: {mark} {r['outcome']} {[a['tool'] + ':' + str(a['ticket']) for a in r['actions']]} {r['stats']['wall_s']:.0f}s, "
+                    f"{r['turns']} rounds, {r['stats']['eval']} tokens")
+                detail.append({"model": label, "case": c["id"], "tags": c.get("tags", []), "expect": c["expect"], "score": sc, "timeout": r.get("timeout", False),
+                               "outcome": r["outcome"], "summary": r["summary"], "actions": r["actions"], "calls": r["calls"], "errors": r["errors"], "turns": r["turns"],
+                               "stats": r["stats"]})
+            if not res:
+                continue
             leave = [s for c, r, s in res if not c["expect"].get("actions")]
             act = [(c, r, s) for c, r, s in res if c["expect"].get("actions")]
             ev, evs = sum(r["stats"]["eval"] for _, r, _ in res), sum(r["stats"]["eval_s"] for _, r, _ in res)
             pr, prs = sum(r["stats"]["prompt"] for _, r, _ in res), sum(r["stats"]["prompt_s"] for _, r, _ in res)
-            rows.append({"model": label, "right_action": sum(s["action"] for _, _, s in res), "right_ticket": sum(s["ticket"] for _, _, s in act), "act_cases": len(act),
-                         "hallucinated_ids": sum(len(r["bad_ids"]) for _, r, _ in res), "left_ok": sum(bool(s["leave_ok"]) for s in leave), "leave_cases": len(leave),
-                         "acted_wrongly": sum(s["acted_wrongly"] for s in leave), "n": len(res), "load_s": load_s,
-                         "s_per_item": sum(r["stats"]["wall_s"] for _, r, _ in res) / n, "gen_tps": ev / evs if evs else 0, "prompt_tps": pr / prs if prs else 0,
-                         "think_chars": sum(r["stats"]["think_chars"] for _, r, _ in res) // n})
+            walls = sorted(r["stats"]["wall_s"] for _, r, _ in res)
+            ok = lambda r, s: s["action"] and s["ticket"] and not r.get("timeout")
+            rows.append({"model": label, "right_action": sum(bool(s["action"]) and not r.get("timeout") for _, r, s in res),
+                         "right_ticket": sum(ok(r, s) for _, r, s in act), "act_cases": len(act),
+                         "hallucinated_ids": sum(len(r["bad_ids"]) for _, r, _ in res), "left_ok": sum(bool(s["leave_ok"]) and not r.get("timeout") for c, r, s in res if not c["expect"].get("actions")),
+                         "leave_cases": len(leave), "acted_wrongly": sum(s["acted_wrongly"] for s in leave), "timeouts": sum(bool(r.get("timeout")) for _, r, _ in res),
+                         "n": len(res), "load_s": probe.get("load_s", 0.0), "probe_tps": probe.get("gen_tps", 0.0), "probe_thinks": probe.get("thinks"),
+                         "s_median": walls[len(walls) // 2] if len(walls) % 2 else (walls[len(walls) // 2 - 1] + walls[len(walls) // 2]) / 2, "s_worst": walls[-1],
+                         "s_per_item": sum(walls) / len(walls), "gen_tps": ev / evs if evs else 0, "prompt_tps": pr / prs if prs else 0,
+                         "tokens_per_item": ev // len(res), "think_chars": sum(r["stats"]["think_chars"] for _, r, _ in res) // len(res)})
         if chat is clerk_chat:
             try:
                 clerk_ollama("/api/generate", {"model": model, "keep_alive": 0})      # free the RAM for the next model
             except Exception:
                 pass
     out("\n" + clerk_bench_table(rows))
+    if skipped:
+        out(f"\nnot run (budget of {budget_s / 60:.0f} min used up): {', '.join(skipped)}")
     jf = Path(json_out) if json_out else p.with_name(f"results-{time.strftime('%Y%m%d-%H%M')}.json")
     try:
         jf.write_text(json.dumps({"cases": str(p), "rows": rows, "detail": detail}, indent=1, ensure_ascii=False))
@@ -650,17 +713,20 @@ def clerk_bench(cases_path=None, models=None, thinks=None, limit=None, only=None
 
 
 def clerk_bench_table(rows):
-    h = ("| model | right action | right ticket | hallucinated ids | left alone when it should | acted when it must not | load s | s/item | gen tok/s | prompt tok/s | thinking chars/item |\n"
-         "|---|---|---|---|---|---|---|---|---|---|---|\n")
-    return h + "".join(f"| {r['model']} | {r['right_action']}/{r['n']} | {r['right_ticket']}/{r['act_cases']} | {r['hallucinated_ids']} | {r['left_ok']}/{r['leave_cases']} | "
-                       f"{r['acted_wrongly']} | {r['load_s']:.0f} | {r['s_per_item']:.0f} | {r['gen_tps']:.1f} | {r['prompt_tps']:.0f} | {r['think_chars']} |\n" for r in rows)
+    h = ("| model | right action | right ticket | left alone when it should | acted when it must not | hallucinated ids | timeouts | load s | 'say hi' tok/s "
+         "| s/case median | s/case worst | tokens/case | gen tok/s | prompt tok/s |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+    return h + "".join(f"| {r['model']} | {r['right_action']}/{r['n']} | {r['right_ticket']}/{r['act_cases']} | {r['left_ok']}/{r['leave_cases']} | {r['acted_wrongly']} | "
+                       f"{r['hallucinated_ids']} | {r.get('timeouts', 0)} | {r['load_s']:.0f} | {r.get('probe_tps', 0):.1f} | {r.get('s_median', r['s_per_item']):.0f} | "
+                       f"{r.get('s_worst', r['s_per_item']):.0f} | {r.get('tokens_per_item', 0)} | {r['gen_tps']:.1f} | {r['prompt_tps']:.0f} |\n" for r in rows)
 
 
 def cmd_clerk(a):
     """hyperbeam clerk run [--dry-run] [--model M] [--when-claude-out] [--limit N] [--only ID] | bench [--cases F] [--models A,B] [--think off|on|both] [--limit N] [--only ID]"""
     if a.action == "bench":
         thinks = {"off": [False], "on": [True], "both": [False, True], None: None}[a.think]
-        return clerk_bench(a.cases, [m for m in (a.models or "").split(",") if m] or None, thinks, a.limit, set(a.only or []) or None, json_out=a.json_out)
+        pick = "all" if a.all else "quick" if a.quick else "subset"
+        return clerk_bench(a.cases, [m for m in (a.models or "").split(",") if m] or None, thinks, a.limit, set(a.only or []) or None, json_out=a.json_out,
+                           pick=pick, case_s=a.case_limit, budget_s=(a.budget if a.budget is not None else 20 if a.quick else 45) * 60)
     if a.when_claude_out:
         out_, why = clerk_claude_out()
         if not out_:

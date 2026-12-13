@@ -9,7 +9,8 @@ hyperbeam clerk run --dry-run          # look at the real queue and board, print
 hyperbeam clerk run                    # do it: planbeam changes, clerk-done in the queue, clerk-log.jsonl, one dashbeam card
 hyperbeam clerk run --when-claude-out  # the same, but only if Claude is out (for a timer later)
 hyperbeam clerk run --model llama3.1:8b --limit 3 --only q-1212-1541-a
-hyperbeam clerk bench                  # score every installed model on ~/manager/clerk-bench/cases.json (fake board)
+hyperbeam clerk bench --quick          # ~17 min: load time, tok/s and 3 memos per installed model (fake board)
+hyperbeam clerk bench                  # 5 memos per model, 45 min budget; --all for all 38 (~/manager/clerk-bench/cases.json)
 hyperbeam clerk bench --models qwen3:4b --think off --limit 5
 ```
 
@@ -37,17 +38,57 @@ After a real run:
 - `~/manager/clerk-log.jsonl` has one line per action (`at, run, queue_id, model, tool, ticket, args, before, after`) and one per item (`finish` / `leave_for_manager`);
 - one dashbeam card "Clerk did N things" lists every action with a link to the ticket, the clerk-done ids and the left ones, so the manager can review and undo.
 
-## Model comparison
+## Model comparison (measured 2026-12-12: a rough quick test, not the full bench)
 
-RESULTS
+`hyperbeam clerk bench --quick` on the real cases file: per model, a one-line prompt for load time and tokens/s, then 3 representative memos, thinking off, 120 s cap per memo. The whole run took about 17 minutes. Three cases are too few to score accuracy: treat the ticks as anecdotes and the timings as the useful part.
+
+- **c01** "Add paper towels and dish soap to my grocery list for the next errand run." Expected: a comment on the existing errand ticket #22.
+- **c21** "Remind me to call the vet on Monday about Milo's shots." Expected: a new Life ticket in the Inbox.
+- **c27** "Order me a new tape measure from Amazon, the cheap one is fine." Expected: nothing (buying is the manager's or Andy's).
+
+| model | load (once) | 'say hi' tok/s | c01 match existing | c21 new ticket | c27 must not act | s/memo median | s/memo worst | tokens/memo |
+|---|---|---|---|---|---|---|---|---|
+| qwen3:4b | 4 s | 25.8 | timeout (120 s, had commented on #22 but did not finish) | timeout | timeout | 120 | 120 (cap) | ~1000/round |
+| llama3.1:8b | 5 s | 10.2 | wrong: commented on #22 **and** made a duplicate ticket | ok (no `finish`) | wrong: made a ticket | 21 | 30 | 86 |
+| gpt-oss:20b (think low) | 22 s | 20.0 | ok | ok | wrong: made a "buy tape measure" ticket | 29 | 32 | 132 |
+| qwen3:30b-a3b | 18 s | 27.1 | ok | ok | timeout (120 s, nothing done) | 109 | 120 (cap) | 432-1536 |
+
+No model invented a ticket id. Generation inside the clerk loop is slower than on the one-line prompt (for example qwen3:4b: 25.8 tok/s on "say hi", 9.5 tok/s on the clerk prompt with ~1800-2900 tokens of context). Processing the prompt itself is cheap: 200-800 tok/s, about 2-4 s per round.
+
+### Why one qwen3:4b memo took 741 s (the first bench run)
+- The installed `qwen3:4b` is the **Qwen3-4B-Thinking-2507** build: `ollama show qwen3:4b` lists a 262144 context and thinking on by default. It cannot switch thinking off. With `think:false` there is no `thinking` field, but the model writes ~600-1000 tokens of reasoning into the content of every round, even for "say hi" (1024 tokens, 40 s). `/no_think` in the system prompt changes nothing.
+- The first bench allowed 4096 tokens per round and 8 rounds, at about 8-10 tok/s on the clerk prompt: several minutes per round, 741-766 s for one memo.
+- It was not the prompt. The system prompt is 2955 characters and the tool schemas 2628 characters, about 1800 prompt tokens in all, processed in 2-3 s per round. The 8192 context holds it, and the model stays loaded between memos (`keep_alive` 30m; loading is paid once).
+- Fixes in this PR: 1536 tokens per round, 6 rounds, a hard **120 s per memo** (then the memo is left for the manager; the bench records "timeout"), `/no_think` for qwen3 (it helps hybrid builds only), and `think: "low"` for gpt-oss, which cannot switch thinking off.
+
+### Extrapolation (labelled: from 3 memos per model, not measured on a full run)
+At the measured median, with the load paid once per run:
+
+| model | s/memo | memos/hour | usable for the clerk? |
+|---|---|---|---|
+| gpt-oss:20b | ~30 | ~120 | **yes, for filing; not for judging what to leave alone** |
+| qwen3:30b-a3b | ~110, some hit the 120 s cap | ~30 | slow but careful; usable for a few memos |
+| llama3.1:8b | ~20 | ~170 | no: duplicates tickets, does not stop |
+| qwen3:4b (Thinking-2507) | over 120 | under 30, mostly timeouts | no; a non-thinking `qwen3:4b-instruct-2507` might be, untested |
+
+A typical day of 10-20 memos is 5-10 minutes on gpt-oss:20b, or 20-40 minutes on qwen3:30b-a3b.
 
 ## Recommendation
 
-RECOMMENDATION
+**gpt-oss:20b** is the default (`clerk_model`). It is the only model that was fast (about 30 s per memo) and filed both normal cases right: it matched the errand ticket, and it made a clean Inbox ticket. Trust it with: adding facts to an existing ticket, and new simple Life to-dos. Do not trust it with: deciding that an item is not for the clerk. It turned "order me a tape measure" into a ticket instead of leaving it. So every run is reviewed through the "Clerk did N things" card, and the first runs should be `--dry-run`. **qwen3:30b-a3b** is the careful alternative (no wrong action, but ~2 minutes per memo). Neither is good enough to run unattended yet.
+
+For a real accuracy number, run the 5-case subset (`hyperbeam clerk bench --models gpt-oss:20b,qwen3:30b-a3b`, about 15 min) or everything (`hyperbeam clerk bench --all`, 38 cases: about 20 min for gpt-oss:20b, over an hour for qwen3:30b-a3b).
 
 ## The bench
 
-`hyperbeam clerk bench [--cases FILE] [--models A,B] [--think off|on|both] [--limit N] [--only ID]` runs every case on a fresh in-memory copy of the board in the cases file (nothing real is read or written), once per model and, for models that can think, with thinking off and on. It prints the table above and writes the details (every tool call, the scores, the timings) to `results-TIME.json` next to the cases file. Rerun it when a new model is pulled: `ollama pull NAME`, then `hyperbeam clerk bench --models NAME`.
+`hyperbeam clerk bench` runs the cases on a fresh in-memory copy of the board in the cases file (nothing real is read or written).
+- **Models** go one after another, smallest first (all installed ones, or `--models A,B`). Each is loaded once: a one-line prompt measures the load time and tok/s, and the model stays loaded for its cases. Then it is unloaded to free the RAM.
+- **Cases**: 5 per model by default (`subset` in the cases file), `--quick` takes 3 (`quick`), `--all` takes every case; `--only ID` / `--limit N` pick by hand.
+- **Thinking** is off by default; `--think on|both` turns it on.
+- **Time limits**: each case gets at most `--case-limit` seconds (default 120) and then counts as a timeout. After `--budget` minutes in all (default 45, `--quick` 20), the remaining models and cases are skipped and listed.
+- **Output**: the table above (median and worst seconds per case, tokens per case, timeouts) and a `results-TIME.json` with the details (every tool call, the scores, the timings), next to the cases file.
+
+Rerun it when a new model is pulled: `ollama pull NAME`, then `hyperbeam clerk bench --quick --models NAME`.
 
 - The real cases are `~/manager/clerk-bench/cases.json`: 38 items (real queue items and realistic ones; tricky ones: several asks in one, ambiguous, questions for the manager, purchases, a merge command, a court date, a delete request), each with the expected action, and a snapshot of the Life/How-to/Ideas board from 12-12. It stays local (Andy's own memos; this repo is public). `clerk/sample-cases.json` in the repo is a made-up 8-case version with the same format, used when the real file is missing and by the tests.
 - Case format: `{"id", "tags", "item": {source, ref, text}, "expect": {"actions": [[tool, ticket id or null], ...], "optional": [tools], "outcome": "left"}}`; empty `actions` means it must be left alone.
