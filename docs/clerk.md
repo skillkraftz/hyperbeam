@@ -14,6 +14,12 @@ hyperbeam clerk bench                  # 5 memos per model, 45 min budget; --all
 hyperbeam clerk bench --models qwen3:4b --think off --limit 5
 ```
 
+```
+hyperbeam clerk chat [--dry-run] [--model M] [--window]   # talk to it, see every step (below)
+hyperbeam clerk watch [--window]                          # follow ~/manager/clerk-trace.log: what the listener's items do, live
+hyperbeam clerk bench --think default --all               # the model's own thinking (what the real runs use)
+```
+
 The model comes from `clerk_model` in `~/.config/hyperbeam/config.toml` (default below). Ollama runs as the system service on 127.0.0.1:11434; the clerk never starts or installs it. Nothing leaves the machine.
 
 ## First pass: the clerk tries every new item before the manager (`clerk_first`)
@@ -33,8 +39,9 @@ The model sees one queue item at a time and can call only these tools:
 
 | tool | what it does | limits enforced in code |
 |---|---|---|
-| `search_tickets` | keyword search over open Life, How-to and Ideas tickets | read only |
-| `get_ticket` | a ticket's description and last 3 comments | read only |
+| `search_tickets` | keyword search over open Life, How-to and Ideas tickets, and done Life tickets (flagged `done`: old how-tos live there) | read only |
+| `get_ticket` | a ticket's description (cut at 3000 characters, `...(trimmed)`) and last 3 comments; for a done Life ticket too; says `update_description_allowed` | read only |
+| `update_description` | rewrites the description of a Life ticket | only a ticket seen in this item, not done, and either empty or with a History line from `clerk (local model` (it made it); the code writes `## Now (updated ...)` (the model gives only plain sentences and steps), keeps the old `## History` and adds a line; before and after are in clerk-log |
 | `add_comment` | `clerk: ...` comment, with the queue id | Life only; only a ticket it saw in this item |
 | `create_ticket` | new Life ticket in the Inbox | time-15m/30m/1h label required; the code writes the description: `## Now (updated ...)`, the steps as a checklist, `## History` with the memo and its queue id |
 | `move_ticket` | column (Inbox, Today, This week) and/or due date | Life only; seen ticket only |
@@ -48,6 +55,19 @@ After a real run:
 - items it left stay `new` and reach the manager as usual;
 - `~/manager/clerk-log.jsonl` has one line per action (`at, run, queue_id, model, tool, ticket, args, before, after`) and one per item (`finish` / `leave_for_manager`);
 - one dashbeam card "Clerk did N things" lists every action with a link to the ticket, the clerk-done ids and the left ones, so the manager can review and undo.
+
+## Chat, trace, reports
+
+- **`hyperbeam clerk chat`** is a terminal REPL on the same loop, tools, guards and board as the batch (`clerk_handle`). Each line is a memo (`source: chat`). It shows the thinking (dim), each tool call with arguments, each result (cut; `/full` shows all), seconds, tokens and tok/s per round, and the final line. The conversation continues between lines (`/new` starts again; it is trimmed by dropping the oldest tool results when it grows past about 6000 tokens). Banner `LIVE: changes go to planbeam` or `DRY RUN`; `/dry` and `/live` switch. Live items are written to `clerk-log.jsonl` with `"source": "chat"`; dry ones are not. Colours only on a terminal (`NO_COLOR` turns them off). `--window` opens it as a window named `clerk` in the manager session, without taking focus.
+- **`~/manager/clerk-trace.log`**: every item the batch path handles (also the listener's) is appended as it happens: a `==` line (time, queue id, source, model), the memo, then per round a `--` line (seconds, tokens, tok/s), the thinking, each call `>` and result `<`, errors `!`, and `=>` the outcome. Plain text, results cut at ~1200 characters, renamed to `clerk-trace.log.1` above 2 MB. `hyperbeam clerk watch` shows the last 40 lines and follows it; `/tail` in the chat shows the last 30.
+- **`/report`** in the chat writes the last item to `~/manager/clerk-reports/YYYY-MM-DD-HHMM.md`: the memo, every message the model was given (system prompt, memo and search results, tool results), the raw answer of every round (or the error with its HTTP body), the tool calls, the actions with before/after, the refused calls. Say "look at that one" to the manager.
+
+## Ollama errors: 500 and what the clerk does
+
+2026-12-12 20:54 a real memo failed with `HTTP Error 500` from `POST /api/chat`, after 58 s of generation (720 tokens, 13 tok/s). Ollama's journal only prints the status. The cause could not be reproduced (five real runs of the same memo and ticket on the old code, gpt-oss:20b, thinking default and low, never gave a 500: they ended with an invented comment or a leave, because the clerk had no tool to change a description). What the journal does show: at 20:54:45 the slot finished normally (`stop processing`, 720 tokens) and only then came the 500, so the failure is on Ollama's side after the model answered, most likely its parser rejecting a malformed tool call in gpt-oss's output (an unproven guess: the body was never recorded). Today's other 500s were bench runs of the qwen3 builds, several of them cut at exactly 2 min. So the clerk now:
+- keeps the response body of every HTTP error (before, `urllib` threw it away) in the item's errors, the trace, the report and the card;
+- on a 5xx or an answer it cannot read, retries the round once with the added message "Your last answer could not be read. Answer with exactly one valid tool call.", then once more with the oldest tool result dropped (smaller context), and only then leaves the item with `error: HTTP 500: <body>`; a 4xx is not retried;
+- keeps what the model sees small: a ticket description is cut at 3000 characters (`...(trimmed)`), and above about 6000 tokens of messages the oldest tool results are replaced by a note before a round.
 
 ## Model comparison (measured 2026-12-12: a rough quick test, not the full bench)
 

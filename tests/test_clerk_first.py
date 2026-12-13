@@ -23,7 +23,7 @@ class First(unittest.TestCase):
         self.cards, self.closed, self.pasted = [], [], []
         self.job = {"lock": threading.Lock(), "thread": None, "inflight": set(), "out": []}
         self.patches = [mock.patch.object(hb, "DATA_DIR", self.d / "data"), mock.patch.object(hb, "load_cfg", return_value={}),
-                        mock.patch.object(hb, "CLERK_LOG", lambda: self.log), mock.patch.object(hb, "listen_pane", return_value="%1"),
+                        mock.patch.object(hb, "CLERK_LOG", lambda: self.log), mock.patch.object(hb, "CLERK_TRACE", lambda: self.d / "clerk-trace.log"),mock.patch.object(hb, "listen_pane", return_value="%1"),
                         mock.patch.object(hb, "pane_ready", return_value=True), mock.patch.object(hb, "paste_to", lambda p, t: self.pasted.append(t))]
         for p in self.patches:
             p.start()
@@ -106,11 +106,11 @@ class First(unittest.TestCase):
         gate = threading.Event()
         real = hb.clerk_handle
 
-        def handle(item, model, b, chat=None, think=None, now=None, limit_s=120):
+        def handle(item, model, b, chat=None, think=None, now=None, limit_s=120, **kw):
             if item["id"] == "q-a":
                 gate.wait(10)
                 return {"id": "q-a", "outcome": "left", "timeout": True, "summary": "timeout after 120 s", "actions": [], "calls": [], "bad_ids": [], "errors": [], "stats": {"wall_s": 120}}
-            return real(item, model, b, chat, think, now, limit_s)
+            return real(item, model, b, chat, think, now, limit_s, **kw)
         with mock.patch.object(hb, "pane_ready", return_value=False), mock.patch.object(hb, "clerk_handle", handle):
             t0 = time.time()
             self.assertFalse(self.once(clerk=self.clerk()))
