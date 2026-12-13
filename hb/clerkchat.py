@@ -144,7 +144,7 @@ def clerk_report(item, res, model, dry, dir_=None, now=None):
 
 
 def clerk_chat_repl(model=None, dry=False, think=None, board=None, chat=clerk_chat, inp=None, out=print, color=None, report_dir=None, log_file=None,
-                    trace_file=None, now=None, limit_s=300):
+                    trace_file=None, now=None, limit_s=None):
     """`hyperbeam clerk chat`: type a line, the clerk handles it as a memo (clerk_handle, the same loop, tools and guards as the batch), everything is shown as it happens.
     The conversation goes on between lines (/new starts again). Commands: /new /model NAME /dry /live /full /history /tail /report /help /quit. -> exit code."""
     model = model or cfg_get("clerk_model")
@@ -217,7 +217,7 @@ def clerk_chat_repl(model=None, dry=False, think=None, board=None, chat=clerk_ch
         tracer = ClerkTrace(show=lambda ls: [say(l) for l in ls], full=st["full"], dry=st["dry"])
         n0 = len(board.writes)
         try:
-            r = clerk_handle(item, st["model"], board, chat, think, now, limit_s=limit_s, trace=tracer, convo=st["convo"])
+            r = clerk_handle(item, st["model"], board, chat, think, now, limit_s=limit_s if limit_s is not None else clerk_case_limit(), trace=tracer, convo=st["convo"])
         except Exception as e:
             r = {"id": item["id"], "outcome": "left", "summary": f"error: {e}", "actions": [], "calls": [], "bad_ids": [], "errors": [str(e)], "turns": 0, "raw": [], "msgs": [],
                  "stats": {"wall_s": 0}}

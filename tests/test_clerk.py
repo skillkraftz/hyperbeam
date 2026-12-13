@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from common import HERE, hb
 
@@ -188,6 +189,83 @@ class Bench(unittest.TestCase):
         self.assertTrue(all(x["timeout"] and x["turns"] == 2 for x in res["detail"]))
         self.assertEqual(res["rows"][0]["timeouts"], 2)
         self.assertIn("not run (budget of 4 min used up): a think=off s05, b", "\n".join(out))
+
+    def _clock(self):
+        self.t = 1000.0
+        return mock.patch.object(hb.time, "time", lambda: self.t)
+
+    def _item(self, i="q-1"):
+        return {"id": i, "source": "voice", "text": "add bananas to the errand list", "status": "new"}
+
+    def test_three_slow_rounds_finish_within_the_real_limit(self):
+        steps = [("get_ticket", {"id": 1}), ("add_comment", {"id": 1, "text": "Bananas"}), ("finish", {"summary": "ok"})]
+        def chat(model, msgs, think=None):
+            self.t += 400                                  # 3 rounds = 1200 s: over the bench's 120 s, inside 1200 + slack
+            n, a = steps.pop(0)
+            return {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": n, "arguments": a}}]}}
+        with self._clock():
+            r = hb.clerk_handle(self._item(), "m", board(), chat, limit_s=1300)
+            self.assertEqual((r["outcome"], r["timeout"], r["turns"]), ("done", False, 3))
+            self.t = 1000.0
+            r = hb.clerk_handle(self._item(), "m", board(), lambda *a, **k: (setattr(self, "t", self.t + 70), {"message": {"tool_calls": [{"function": {"name": "get_ticket", "arguments": {"id": 1}}}]}})[1], limit_s=120)
+        self.assertTrue(r["timeout"])
+        self.assertIn("timed out after get_ticket 1, round 2,", r["summary"])
+
+    def test_config_limit_default_is_20_minutes(self):
+        self.assertEqual(hb.clerk_case_limit(), 1200)
+        self.assertEqual(hb.CLERK_CASE_S, 120)             # the bench
+
+    def test_hung_round_is_retried_once_then_the_item_is_left_with_the_step(self):
+        calls = []
+        def chat(model, msgs, think=None):
+            calls.append(1)
+            if len(calls) == 1:
+                return {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "get_ticket", "arguments": {"id": 1}}}]}}
+            self.t += 300
+            raise TimeoutError("read timed out")
+        with self._clock():
+            r = hb.clerk_handle(self._item(), "m", board(), chat, limit_s=1200)
+        self.assertEqual((r["outcome"], r["timeout"], len(calls)), ("left", False, 3))     # 1 ok, hang, retry hangs: left
+        self.assertIn("error: hung twice after get_ticket 1, round 3, 600 s", r["summary"])
+
+    def test_one_hang_then_success(self):
+        calls = []
+        def chat(model, msgs, think=None):
+            calls.append(1)
+            if len(calls) == 1:
+                raise TimeoutError("hang")
+            return {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "leave_for_manager", "arguments": {"reason": "x"}}}]}}
+        r = hb.clerk_handle(self._item(), "m", board(), chat, limit_s=1200)
+        self.assertEqual((r["outcome"], r["summary"], len(r["errors"])), ("left", "x", 1))
+
+    def test_twelve_rounds_cap(self):
+        chat = lambda model, msgs, think=None: {"message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "get_ticket", "arguments": {"id": 1}}}]}}
+        r = hb.clerk_handle(self._item(), "m", board(), chat, limit_s=1200)
+        self.assertEqual(r["turns"], 12)
+        self.assertIn("no decision in 12 rounds after get_ticket 1", r["summary"])
+
+    def test_run_moves_on_after_a_hang_and_after_an_exception(self):
+        d = Path(tempfile.mkdtemp())
+        q = d / "queue.jsonl"
+        q.write_text("".join(json.dumps(self._item(i)) + "\n" for i in ("q-1", "q-2", "q-3")))
+        order = []
+        def handle(item, model, b, chat_=None, think=None, now=None, limit_s=None, **kw):
+            order.append((item["id"], limit_s))
+            if item["id"] == "q-1":
+                return {"id": "q-1", "outcome": "left", "timeout": True, "summary": "timed out after get_ticket 35, round 2, 640 s", "actions": [], "calls": [], "bad_ids": [], "errors": [], "stats": {"wall_s": 640}}
+            if item["id"] == "q-2":
+                e = RuntimeError("boom")
+                e.clerk_where = "error after search_tickets, round 1, 5 s"
+                raise e
+            return {"id": "q-3", "outcome": "done", "timeout": False, "summary": "ok", "actions": [], "calls": [], "bad_ids": [], "errors": [], "stats": {"wall_s": 1}}
+        res = []
+        with mock.patch.object(hb, "clerk_handle", handle):
+            hb.clerk_run(False, "m", board(), q, d / "log.jsonl", out=lambda s: None, card=lambda *a: "", results_out=res)
+        self.assertEqual([o[0] for o in order], ["q-1", "q-2", "q-3"])
+        self.assertEqual(order[0][1], 1200)
+        self.assertEqual([r["outcome"] for r in res], ["left", "left", "done"])
+        self.assertIn("error after search_tickets, round 1, 5 s: boom", res[1]["summary"])
+        self.assertIn("timed out after get_ticket 35", (d / "log.jsonl").read_text())
 
     def test_sample_file_is_valid(self):
         ids = {t["id"] for t in SAMPLE["board"]}

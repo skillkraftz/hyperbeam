@@ -216,15 +216,15 @@ def listen_clerk_card(state, results, model, card=None, close=None):
         listen_log(f"clerk card: {e}")
 
 
-CLERK_BATCH_S = 150                  # one background batch works at most this long; items it did not reach wait for the next batch
 CLERK_RETRY_LEFT_S = 3600            # a left item is looked at again after an hour (or at once when its text changed)
 CLERK_RETRY_SKIP_S = 300             # Ollama was down: try again after 5 minutes
-CLERK_JOB = {"lock": threading.Lock(), "thread": None, "inflight": set(), "out": []}
+CLERK_JOB = {"lock": threading.Lock(), "thread": None, "inflight": set(), "out": [], "current": None, "released": set()}
 
 
-def listen_clerk_batch(job, items, model, queue_file, board, chat, deadline_s):
-    """The background thread: the clerk on the items one after another, each with min(120 s, what is left of the batch); nothing here touches the listener state or the manager
-    pane. The results go to job["out"] (the next poll picks them up); the items are released in the same locked step, so none is ever neither held nor tried."""
+def listen_clerk_batch(job, items, model, queue_file, board, chat):
+    """The background thread: the clerk on the items one after another, each with at most clerk_case_s (default 20 min); nothing here touches the listener state or the manager
+    pane. job["current"] is the item it is on; items the poll released (Claude is in: the manager gets them) are skipped. The results go to job["out"] (the next poll picks
+    them up); the items are released in the same locked step, so none is ever neither held nor tried."""
     out = []
     try:
         if board is None:
@@ -233,21 +233,28 @@ def listen_clerk_batch(job, items, model, queue_file, board, chat, deadline_s):
                 out.append(("skip", [str(i["id"]) for i in items], bad))
                 return
             board = ClerkPlanbeam()
-        t0 = time.time()
         for item in items:
-            left = deadline_s - (time.time() - t0)
-            if left < 20:                                # not enough time for another item: next batch
-                break
+            with job["lock"]:
+                if str(item["id"]) in job["released"]:       # the manager has it
+                    continue
+                job["current"] = str(item["id"])
             res = []
             kw = {"chat": chat} if chat else {}
-            clerk_run(False, model, board, queue_file, None, out=lambda s: None, only={item["id"]}, card=lambda *a: "", results_out=res, limit_s=min(CLERK_CASE_S, left), **kw)
+            try:
+                clerk_run(False, model, board, queue_file, None, out=lambda s: None, only={item["id"]}, card=lambda *a: "", results_out=res, **kw)
+            except Exception as e:                           # one item's failure never stops the next
+                listen_log(f"clerk first: {item['id']}: {e}")
             out += [("result", r, listen_clip(str(item.get("text", "")))) for r in res]
+            with job["lock"]:                                # visible to the next poll at once, not only when the whole batch is over
+                job["out"] += out
+                out = []
+                job["current"] = None
     except Exception as e:
         listen_log(f"clerk first: error: {e}")
     finally:
         with job["lock"]:
             job["out"] += out
-            job["inflight"] = set()
+            job["inflight"], job["released"], job["current"] = set(), set(), None
             job["thread"] = None
 
 
@@ -257,15 +264,15 @@ def listen_text_hash(q):
 
 def listen_clerk_first(queue, state, queue_file, board=None, chat=None, card=None, close=None, job=None):
     """clerk_first (config), called on every poll whether or not the manager pane can take a paste (Claude may be out). It never waits: the clerk works in a background thread
-    (listen_clerk_batch, one item at a time, 120 s each, 150 s per batch) and its results are picked up here on a later poll. Items in the batch are held back from the
-    message; items it files are `clerk-done` in the queue; the ones it leaves stay `new`, get q["clerk_left"] (the reason) and are looked at again after an hour or when the
+    (listen_clerk_batch, one item at a time, clerk_case_s each, default 20 min) and its results are picked up here on a later poll. The item it is on is held back from the
+    message, and so are the ones it has not started yet while Claude is out; while Claude is in, those go to the manager at once (and the clerk skips them); items it files are `clerk-done` in the queue; the ones it leaves stay `new`, get q["clerk_left"] (the reason) and are looked at again after an hour or when the
     text changes. Ollama down: one log line, the items go on. -> the items for the manager."""
     job = job or CLERK_JOB
     tried = state.setdefault("clerk_tried", {})
     now = time.time()
     with job["lock"]:                                    # pick up the finished work and see what is still in the thread, in one step
         outs, job["out"] = job["out"], []
-        inflight, running = set(job["inflight"]), job["thread"] is not None
+        inflight, running, current = set(job["inflight"]), job["thread"] is not None, job["current"]
     results, done, model = [], set(), cfg_get("clerk_model")
     for o in outs:
         if o[0] == "skip":
@@ -300,17 +307,34 @@ def listen_clerk_first(queue, state, queue_file, board=None, chat=None, card=Non
         if todo:
             with job["lock"]:
                 job["inflight"] = inflight = {str(q["id"]) for q in todo}
-                job["thread"] = t = threading.Thread(target=listen_clerk_batch, args=(job, todo, model, queue_file, board, chat, CLERK_BATCH_S), daemon=True)
+                job["current"] = current = str(todo[0]["id"])      # the first item is the clerk's from this poll on
+                job["thread"] = t = threading.Thread(target=listen_clerk_batch, args=(job, todo, model, queue_file, board, chat), daemon=True)
             t.start()
-    out = []
+    out, out_cache = [], []
+    def clerk_out():                                     # asked once per poll, and only when an item waits for the clerk
+        if not out_cache:
+            try:
+                out_cache.append(clerk_claude_out()[0])
+            except Exception:
+                out_cache.append(False)
+        return out_cache[0]
+    release = set()                                      # not started, and handed to the manager now
     for q in queue:
         i = str(q["id"])
-        if i in done or i in inflight or (i in elig and due(elig[i])):      # held: in the batch, or waiting for the next one (at most ~150 s + a batch)
+        if i in done or i == current:
             continue
+        if i in inflight or (i in elig and due(elig[i])):    # not started: waits for the clerk only while Claude is out; else the manager gets it as before
+            if clerk_out():
+                continue
+            if i in inflight:
+                release.add(i)
         t = tried.get(i)
         if t and t.get("reason"):
             q = {**q, "clerk_left": t["reason"]}
         out.append(q)
+    if release:
+        with job["lock"]:
+            job["released"] |= release
     return out
 
 
