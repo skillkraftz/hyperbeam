@@ -512,7 +512,7 @@ def clerk_model_ok(model):
     return None
 
 
-def clerk_run(dry=False, model=None, board=None, queue_file=None, log_file=None, chat=clerk_chat, out=clerk_say, limit=None, only=None, card=clerk_card_add, think=None, now=None):
+def clerk_run(dry=False, model=None, board=None, queue_file=None, log_file=None, chat=clerk_chat, out=clerk_say, limit=None, only=None, card=clerk_card_add, think=None, now=None, results_out=None, limit_s=CLERK_CASE_S):
     """One pass over the unhandled queue. Dry run: reads the real board, prints what it would do, writes nothing (no log, no queue, no card). -> exit code."""
     model = model or cfg_get("clerk_model")
     items = clerk_items(queue_file)
@@ -533,7 +533,7 @@ def clerk_run(dry=False, model=None, board=None, queue_file=None, log_file=None,
     for item in items:
         n0 = len(board.writes)
         try:
-            r = clerk_handle(item, model, board, chat, think, now)
+            r = clerk_handle(item, model, board, chat, think, now, limit_s=limit_s)
         except Exception as e:                            # Ollama died, a timeout: the item stays in the queue
             r = {"id": item["id"], "outcome": "left", "summary": f"error: {e}", "actions": [], "calls": [], "bad_ids": [], "errors": [str(e)], "stats": {"wall_s": 0}}
         results.append(r)
@@ -553,6 +553,8 @@ def clerk_run(dry=False, model=None, board=None, queue_file=None, log_file=None,
                                                "summary": r["summary"], "writes": len(board.writes) - n0})
         if r["outcome"] == "done":
             clerk_append(queue_file or CLERK_QUEUE(), {"id": item["id"], "status": "clerk-done", "at": stamp, "note": f"clerk ({model}): {r['summary']}"})
+    if results_out is not None:
+        results_out += results
     acts = [a for r in results for a in r["actions"]]
     if acts and not dry:
         refs = list(dict.fromkeys(a["ticket"] for a in acts if a["ticket"] > 0))

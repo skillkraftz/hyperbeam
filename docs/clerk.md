@@ -16,6 +16,17 @@ hyperbeam clerk bench --models qwen3:4b --think off --limit 5
 
 The model comes from `clerk_model` in `~/.config/hyperbeam/config.toml` (default below). Ollama runs as the system service on 127.0.0.1:11434; the clerk never starts or installs it. Nothing leaves the machine.
 
+## First pass: the clerk tries every new item before the manager (`clerk_first`)
+
+`hyperbeam listen` (the service) runs the clerk on each new queue item before it pastes anything to the manager. The switch is `clerk_first` (default `true`, `config.default.toml`; read in `listen_once`, `hb/listen.py`, and the default in `DEFAULTS`, `hb/config.py`). Turn it off with `clerk_first = false` in `~/.config/hyperbeam/config.toml`: every item then goes straight to the manager, as before.
+
+- **Independent of the manager.** The clerk pass runs on every poll of `hyperbeam listen` before the manager pane is looked at, so it works when Claude is out and the pane takes no input. It never blocks the listener: each batch is a background thread (`listen_clerk_batch`), one item at a time with the real `clerk_run`, at most 120 s per item and 150 s per batch (items it did not reach go in the next batch); the poll loop, the shift timers and later items go on meanwhile. Items in a batch (or waiting for the next one) are held back from the paste, so a held item is late by at most a batch.
+- Filed items become `clerk-done` and are not pasted. Everything else (left, timeout, error) stays `new` in the queue, is looked at again after an hour or when its text changes, and is pasted when the manager can take it with a line `(clerk looked at it and left it: REASON)`, so the manager does not repeat the search. Card replies and close notes never go to the clerk, and get no note.
+- Ollama down or the model missing: the clerk is skipped, one line in `listen.log`, and the items go to the manager at once.
+- One open card per day (posted even when Claude is out: dashbeam is separate), "Clerk did N things", lists every action of the day with ticket links, the clerk-done ids and the ones left. A new batch closes the earlier card (dismissed, "merged") and adds one with the whole day, so there is one to check and undo. `clerk-log.jsonl` is unchanged.
+- Ticket comments that arrive by the planbeam poll (not the queue) are not the clerk's; only queue items are (those are what the clerk's tools handle: a comment on a Life ticket in the queue is, as in `clerk run`).
+- To see it work: dictate one small memo ("add bananas to the errand list"); within about a minute it is a comment or ticket, and the card says what it did. `hyperbeam listen --dry-run` shows what waits (it never runs the clerk).
+
 ## What it can do (and nothing else)
 
 The model sees one queue item at a time and can call only these tools:

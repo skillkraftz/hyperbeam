@@ -17,7 +17,8 @@ def listen_load():
         d = json.loads(listen_state_file().read_text())
     except Exception:
         d = {}
-    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0, **({"waiting_logged": True} if d.get("waiting_logged") else {})}
+    return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0, **({"waiting_logged": True} if d.get("waiting_logged") else {}),
+            **{k: d[k] for k in ("clerk_tried", "clerk_card", "clerk_skip_logged") if d.get(k)}}
 
 
 def listen_save(d):
@@ -74,7 +75,8 @@ def queue_line(q):
         head = "voice memo"
     else:
         head = (src or "memo") + (f" ({ref})" if ref else "")
-    return f"[{q['id']}] {head}: " + listen_clip(str(q.get("text", ""))).replace("\n", "\n  ")
+    note = f"\n  (clerk looked at it and left it: {q['clerk_left']})" if q.get("clerk_left") else ""
+    return f"[{q['id']}] {head}: " + listen_clip(str(q.get("text", ""))).replace("\n", "\n  ") + note
 
 
 def strip_html(s):
@@ -187,7 +189,132 @@ def paste_to(pane, text):
     tmux("send-keys", "-t", pane, "Enter")
 
 
-def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print, queue_file=None):
+def listen_clerk_card(state, results, model, card=None, close=None):
+    """One open "Clerk did N things" card per day: the day's results are kept in the listener state; a later batch closes today's card and adds one that lists everything."""
+    day = datetime.date.today().isoformat()
+    c = state.get("clerk_card") or {}
+    if c.get("date") != day:
+        c = {"date": day, "card": None, "results": []}
+    c["results"] += [{k: r[k] for k in ("id", "outcome", "summary", "actions")} for r in results]
+    acts = [a for r in c["results"] for a in r["actions"]]
+    state["clerk_card"] = c
+    if not acts:
+        return
+    refs = list(dict.fromkeys(a["ticket"] for a in acts if a["ticket"] > 0))
+    title = f"Clerk did {len(acts)} thing{'s' if len(acts) != 1 else ''}"
+    if c["card"]:
+        try:
+            (close or (lambda i: subprocess.run(["dashbeam", "card", "close", i, "--by", "manager", "--status", "dismissed", "--note", "merged into the newer clerk card"],
+                                                capture_output=True, text=True, timeout=30)))(c["card"])
+        except Exception as e:
+            listen_log(f"clerk card close: {e}")
+    try:
+        out = (card or clerk_card_add)(title, clerk_card_text(c["results"], model), refs)
+        m = re.search(r"c-[\w-]+", out or "")
+        c["card"] = m.group(0) if m else None
+    except Exception as e:
+        listen_log(f"clerk card: {e}")
+
+
+CLERK_BATCH_S = 150                  # one background batch works at most this long; items it did not reach wait for the next batch
+CLERK_RETRY_LEFT_S = 3600            # a left item is looked at again after an hour (or at once when its text changed)
+CLERK_RETRY_SKIP_S = 300             # Ollama was down: try again after 5 minutes
+CLERK_JOB = {"lock": threading.Lock(), "thread": None, "inflight": set(), "out": []}
+
+
+def listen_clerk_batch(job, items, model, queue_file, board, chat, deadline_s):
+    """The background thread: the clerk on the items one after another, each with min(120 s, what is left of the batch); nothing here touches the listener state or the manager
+    pane. The results go to job["out"] (the next poll picks them up); the items are released in the same locked step, so none is ever neither held nor tried."""
+    out = []
+    try:
+        if board is None:
+            bad = clerk_model_ok(model)
+            if bad:
+                out.append(("skip", [str(i["id"]) for i in items], bad))
+                return
+            board = ClerkPlanbeam()
+        t0 = time.time()
+        for item in items:
+            left = deadline_s - (time.time() - t0)
+            if left < 20:                                # not enough time for another item: next batch
+                break
+            res = []
+            kw = {"chat": chat} if chat else {}
+            clerk_run(False, model, board, queue_file, None, out=lambda s: None, only={item["id"]}, card=lambda *a: "", results_out=res, limit_s=min(CLERK_CASE_S, left), **kw)
+            out += [("result", r, listen_clip(str(item.get("text", "")))) for r in res]
+    except Exception as e:
+        listen_log(f"clerk first: error: {e}")
+    finally:
+        with job["lock"]:
+            job["out"] += out
+            job["inflight"] = set()
+            job["thread"] = None
+
+
+def listen_text_hash(q):
+    return hashlib.sha1(str(q.get("text", "")).encode()).hexdigest()[:10]
+
+
+def listen_clerk_first(queue, state, queue_file, board=None, chat=None, card=None, close=None, job=None):
+    """clerk_first (config), called on every poll whether or not the manager pane can take a paste (Claude may be out). It never waits: the clerk works in a background thread
+    (listen_clerk_batch, one item at a time, 120 s each, 150 s per batch) and its results are picked up here on a later poll. Items in the batch are held back from the
+    message; items it files are `clerk-done` in the queue; the ones it leaves stay `new`, get q["clerk_left"] (the reason) and are looked at again after an hour or when the
+    text changes. Ollama down: one log line, the items go on. -> the items for the manager."""
+    job = job or CLERK_JOB
+    tried = state.setdefault("clerk_tried", {})
+    now = time.time()
+    with job["lock"]:                                    # pick up the finished work and see what is still in the thread, in one step
+        outs, job["out"] = job["out"], []
+        inflight, running = set(job["inflight"]), job["thread"] is not None
+    results, done, model = [], set(), cfg_get("clerk_model")
+    for o in outs:
+        if o[0] == "skip":
+            if state.get("clerk_skip_logged") != o[2]:           # one line per cause, not one per poll
+                state["clerk_skip_logged"] = o[2]
+                listen_log(f"clerk first: skipped ({o[2]})")
+            for i in o[1]:
+                tried[i] = {"at": now, "skip": True}
+        else:
+            r = o[1]
+            state.pop("clerk_skip_logged", None)
+            results.append(r)
+            if r["outcome"] == "done":
+                done.add(str(r["id"]))
+            else:
+                tried[str(r["id"])] = {"at": now, "reason": r["summary"] or "left", "h": o[2]}
+    if results:
+        listen_log(f"clerk first: {len(done)} filed, {len(results) - len(done)} left")
+        if any(r["actions"] for r in results):
+            listen_clerk_card(state, results, model, card, close)
+    qids = {str(x["id"]) for x in queue}
+    def due(q):
+        t = tried.get(str(q["id"]))
+        if not t:
+            return True
+        if str(q["id"]) in state["queue"]:
+            return False
+        return now - t["at"] > (CLERK_RETRY_SKIP_S if t.get("skip") else CLERK_RETRY_LEFT_S) or ("h" in t and t["h"] != listen_clip(str(q.get("text", ""))))
+    elig = {str(q["id"]): q for q in clerk_items(queue_file) if str(q["id"]) in qids and str(q["id"]) not in done}    # not card replies or close notes
+    if not running:
+        todo = [q for q in elig.values() if due(q)]
+        if todo:
+            with job["lock"]:
+                job["inflight"] = inflight = {str(q["id"]) for q in todo}
+                job["thread"] = t = threading.Thread(target=listen_clerk_batch, args=(job, todo, model, queue_file, board, chat, CLERK_BATCH_S), daemon=True)
+            t.start()
+    out = []
+    for q in queue:
+        i = str(q["id"])
+        if i in done or i in inflight or (i in elig and due(elig[i])):      # held: in the batch, or waiting for the next one (at most ~150 s + a batch)
+            continue
+        t = tried.get(i)
+        if t and t.get("reason"):
+            q = {**q, "clerk_left": t["reason"]}
+        out.append(q)
+    return out
+
+
+def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print, queue_file=None, clerk=None):
     """One check. -> True if something was delivered (or printed). New items count as delivered only after the paste."""
     memos_file = memos_file or Path.home() / "manager" / "memos.md"
     queue_file = queue_file or Path.home() / "manager" / "queue.jsonl"
@@ -198,6 +325,11 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
     for e in errs:
         listen_log(e)
         say(f"listen: {e}")
+    if not dry_run and cfg_get("clerk_first"):    # config clerk_first: the clerk tries first (docs/clerk.md); a function of ours for the tests
+        try:
+            queue = (clerk or listen_clerk_first)(queue, state, queue_file)
+        except Exception as e:
+            listen_log(f"clerk first: error: {e}")
     if not dry_run:
         listen_save(state)           # keeps the first-run seeding
     if not memos and not comments and not queue:
