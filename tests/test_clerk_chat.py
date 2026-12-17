@@ -124,10 +124,13 @@ class Tools(unittest.TestCase):
         b, r = self.update(191, now="## Now (updated 12-12 20:53)")
         self.assertTrue(any("now is empty" in e for e in r["errors"]))
 
-    def test_update_description_refuses_other_peoples_tickets(self):
-        b, r = self.update(192)
-        self.assertEqual(b.writes, [])
-        self.assertTrue(any("not made by the clerk" in e for e in r["errors"]))
+    def test_update_description_works_on_a_ticket_the_clerk_did_not_make(self):
+        b, r = self.update(192)                                   # Andy's own ticket: allowed now, with the old text saved and an undo line in the History
+        d = b.show(192)["description"]
+        self.assertEqual(r["outcome"], "done")
+        self.assertEqual(r["actions"][0]["before"], "## Now\n\nmine, not the clerk's\n\n## History\n\n- Andy\n")
+        self.assertIn("- Andy\n- ", d)
+        self.assertIn(f"clerk rewrote the description (undo: `hyperbeam clerk undo {r['actions'][0]['id']}`", d)
         b = hb.ClerkBoard(tasks())
         r = hb.clerk_handle(item("x"), "m", b, script([("update_description", {"id": 191, "now": "n", "steps": []})], [("leave_for_manager", {"reason": "r"})]), now=NOW)
         self.assertTrue(any("call get_ticket 191" in e for e in r["errors"]))                # only a ticket seen in this item

@@ -75,7 +75,16 @@ def queue_line(q):
         head = "voice memo"
     else:
         head = (src or "memo") + (f" ({ref})" if ref else "")
-    note = f"\n  (clerk looked at it and left it: {q['clerk_left']})" if q.get("clerk_left") else ""
+    note = f"\n  (clerk looked at it and left it: {q['clerk_left']})" if q.get("clerk_left") and q.get("clerk") != "partial" else ""
+    if q.get("clerk") == "partial":      # the clerk did part of it: the memo as it was, then what is done and only what is left
+        note = f"\n  clerk did: {q.get('clerk_done') or '(see clerk-log.jsonl)'}\n  left for you: {q.get('clerk_remaining') or '(the rest of the memo)'}"
+        if q.get("clerk_context"):
+            note += "\n  context: " + str(q["clerk_context"]).replace("\n", "\n    ")
+        if q.get("today_sync"):
+            note += "\n  " + CLERK_TODAY_NOTE
+        head = "(clerk-partial: only the part left for you is yours) " + head
+    if src == "clerk-note":
+        head = "clerk note"
     return f"[{q['id']}] {head}: " + listen_clip(str(q.get("text", ""))).replace("\n", "\n  ") + note
 
 
@@ -195,7 +204,7 @@ def listen_clerk_card(state, results, model, card=None, close=None):
     c = state.get("clerk_card") or {}
     if c.get("date") != day:
         c = {"date": day, "card": None, "results": []}
-    c["results"] += [{k: r[k] for k in ("id", "outcome", "summary", "actions")} for r in results]
+    c["results"] += [{k: r.get(k) for k in ("id", "outcome", "summary", "actions", "done", "remaining")} for r in results]
     acts = [a for r in c["results"] for a in r["actions"]]
     state["clerk_card"] = c
     if not acts:
@@ -273,7 +282,7 @@ def listen_clerk_first(queue, state, queue_file, board=None, chat=None, card=Non
     with job["lock"]:                                    # pick up the finished work and see what is still in the thread, in one step
         outs, job["out"] = job["out"], []
         inflight, running, current = set(job["inflight"]), job["thread"] is not None, job["current"]
-    results, done, model = [], set(), cfg_get("clerk_model")
+    results, done, model, partial = [], set(), cfg_get("clerk_model"), {}
     for o in outs:
         if o[0] == "skip":
             if state.get("clerk_skip_logged") != o[2]:           # one line per cause, not one per poll
@@ -287,8 +296,13 @@ def listen_clerk_first(queue, state, queue_file, board=None, chat=None, card=Non
             results.append(r)
             if r["outcome"] == "done":
                 done.add(str(r["id"]))
+                if r.get("today_sync"):          # no paste for a filed item, but the manager must hear that Today changed (sent once, with the next paste)
+                    state.setdefault("clerk_today", {})[str(r["id"])] = f"{CLERK_TODAY_NOTE}. The clerk did: {clerk_did_text(r)}"
             else:
                 tried[str(r["id"])] = {"at": now, "reason": r["summary"] or "left", "h": o[2]}
+                if r["outcome"] == "partial":
+                    partial[str(r["id"])] = {"clerk": "partial", "clerk_done": clerk_did_text(r), "clerk_remaining": r.get("remaining") or "", "clerk_context": r.get("context") or "",
+                                             **({"today_sync": True} if r.get("today_sync") else {})}
     if results:
         listen_log(f"clerk first: {len(done)} filed, {len(results) - len(done)} left")
         if any(r["actions"] for r in results):
@@ -331,7 +345,12 @@ def listen_clerk_first(queue, state, queue_file, board=None, chat=None, card=Non
         t = tried.get(i)
         if t and t.get("reason"):
             q = {**q, "clerk_left": t["reason"]}
+        if i in partial:
+            q = {**q, **partial[i]}
         out.append(q)
+    for i, text in (state.get("clerk_today") or {}).items():
+        if f"ct-{i}" not in state["queue"]:
+            out.append({"id": f"ct-{i}", "source": "clerk-note", "text": text + " (nothing to mark handled)"})
     if release:
         with job["lock"]:
             job["released"] |= release

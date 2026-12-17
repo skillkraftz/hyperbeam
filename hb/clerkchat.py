@@ -40,7 +40,7 @@ def clerk_trace_lines(kind, d, full=False, scale=1):
         return [f"   ! {clip(d['text'], 600)}"]
     if kind == "end":
         r = d["res"]
-        return [f"=> {'clerk-done' if r['outcome'] == 'done' else 'left for the manager'}: {clip(r['summary'], 300)} ({r['stats'].get('wall_s', 0):.0f} s, {r['stats'].get('eval', 0)} tokens)"]
+        return [f"=> {'clerk-done' if r['outcome'] == 'done' else 'left for the manager (clerk-partial: ' + clip(r.get('remaining') or '', 200) + ')' if r['outcome'] == 'partial' else 'left for the manager'}: {clip(r['summary'], 300)} ({r['stats'].get('wall_s', 0):.0f} s, {r['stats'].get('eval', 0)} tokens)"]
     return []
 
 
