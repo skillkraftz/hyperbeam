@@ -154,6 +154,37 @@ class First(unittest.TestCase):
         self.assertEqual(self.job["current"], None)
         self.assertEqual(hb.listen_load()["queue"], ["q-b", "q-c"])    # q-b was never given to the model
 
+    def test_partial_item_reaches_the_manager_with_done_and_remaining(self):
+        chat = script([("add_comment", {"id": 1, "text": "Bananas"}), ("leave_for_manager", {"done": "Bananas on #1.", "remaining": "Fix the app bug: the save button (#1 is the errand ticket).",
+                                                                                              "context": "#1 Weekly errand run, Inbox", "reason": "software"})],
+                      [("leave_for_manager", {"reason": "software"})], [("leave_for_manager", {"reason": "software"})])
+        self.once(clerk=self.clerk(chat))
+        self.settle()
+        self.pasted.clear()
+        self.once(clerk=self.clerk(chat))
+        msg = "\n".join(self.pasted)
+        self.assertIn("[q-a] (clerk-partial: only the part left for you is yours)", msg)
+        self.assertIn("add bananas to the errand list", msg)                  # the memo as it was
+        self.assertIn("clerk did: Bananas on #1.", msg)
+        self.assertIn("left for you: Fix the app bug", msg)
+        self.assertIn("context: #1 Weekly errand run, Inbox", msg)
+        self.assertNotIn("looked at it and left it", msg.split("[q-a]")[1].split("[q-b]")[0])
+        self.assertEqual([i["id"] for i in hb.clerk_items(self.q)], ["q-b"])      # q-a is not given to the clerk again
+
+    def test_filed_item_that_moved_today_is_told_to_the_manager_once(self):
+        chat = script([("get_ticket", {"id": 2}), ("move_ticket", {"id": 2, "bucket": "This week"}), ("finish", {"summary": "moved #2"})],
+                      [("leave_for_manager", {"reason": "software"})], [("leave_for_manager", {"reason": "software"})])
+        self.once(clerk=self.clerk(chat))
+        self.settle()
+        self.pasted.clear()
+        self.once(clerk=self.clerk(chat))
+        msg = "\n".join(self.pasted)
+        self.assertIn("clerk note: Today changed: manager must rebuild today.json slots and check Week", msg)
+        self.assertNotIn("[q-a]", msg)                                         # the filed item itself is not pasted
+        self.pasted.clear()
+        self.once(clerk=self.clerk(chat))
+        self.assertNotIn("today.json", "\n".join(self.pasted))                 # once only
+
     def test_one_card_a_day_merged(self):
         st = self.state
         r1 = [{"id": "q-1", "outcome": "done", "summary": "s", "actions": [{"tool": "add_comment", "ticket": 1, "title": "Errands", "args": {"text": "a"}}]}]

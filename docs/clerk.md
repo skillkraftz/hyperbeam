@@ -12,6 +12,8 @@ hyperbeam clerk run --model llama3.1:8b --limit 3 --only q-1212-1541-a
 hyperbeam clerk bench --quick          # ~17 min: load time, tok/s and 3 memos per installed model (fake board)
 hyperbeam clerk bench                  # 5 memos per model, 45 min budget; --all for all 38 (~/manager/clerk-bench/cases.json)
 hyperbeam clerk bench --models qwen3:4b --think off --limit 5
+hyperbeam clerk undo a-1b2c3d          # what taking one action back would do (an id from the card or clerk-log.jsonl; a queue id undoes all of that item's)
+hyperbeam clerk undo a-1b2c3d --yes    # do it
 ```
 
 ```
@@ -27,7 +29,9 @@ The model comes from `clerk_model` in `~/.config/hyperbeam/config.toml` (default
 `hyperbeam listen` (the service) runs the clerk on each new queue item before it pastes anything to the manager. The switch is `clerk_first` (default `true`, `config.default.toml`; read in `listen_once`, `hb/listen.py`, and the default in `DEFAULTS`, `hb/config.py`). Turn it off with `clerk_first = false` in `~/.config/hyperbeam/config.toml`: every item then goes straight to the manager, as before.
 
 - **Independent of the manager.** The clerk pass runs on every poll of `hyperbeam listen` before the manager pane is looked at, so it works when Claude is out and the pane takes no input. It never blocks the listener: each batch is a background thread (`listen_clerk_batch`), one item at a time with the real `clerk_run`, at most `clerk_case_s` per item (config, default 1200 s = 20 min; the bench keeps its 120 s `--case-limit`); the poll loop and the shift timers go on meanwhile. Only the item the clerk is on is held back from the paste. Items it has not started: while Claude is out (`clerk_claude_out`) they wait for the clerk; while Claude is in they go to the manager at once and the clerk skips them. Inside an item: one model round over 300 s is a hang (aborted, an error, retried once, then the item is left), at most 12 rounds. A timeout or error leaves the item for the manager with the last step in the reason ("timed out after get_ticket 35, round 2, 640 s"; log, trace, card and the listener's note), and the next item starts.
-- Filed items become `clerk-done` and are not pasted. Everything else (left, timeout, error) stays `new` in the queue, is looked at again after an hour or when its text changes, and is pasted when the manager can take it with a line `(clerk looked at it and left it: REASON)`, so the manager does not repeat the search. Card replies and close notes never go to the clerk, and get no note.
+- Filed items become `clerk-done` and are not pasted. Everything else (left, timeout, error) stays `new` in the queue, is looked at again after an hour or when its text changes, and is pasted when the manager can take it with a line `(clerk looked at it and left it: REASON)`, so the manager does not repeat the search.
+- **Partial hand-off (`clerk-partial`).** The clerk first does every part it may, then hands over only the rest (`leave_for_manager` with `done`, `remaining`, `context`, `reason`). An item where it acted and then left the rest (or timed out or errored after acting) stays `new` for the manager but carries `clerk: partial`, `clerk_done`, `clerk_remaining`, `clerk_context` in the queue (so the manager sees it at a glance, and the clerk never runs it again: no second comment). The manager's paste is the memo as it was, then `clerk did: ...`, `left for you: ...` (a short self-contained request with ticket ids and facts) and `context: #N title, one fact`. Only the remainder is the manager's.
+- **Today changed.** A move into or out of Today sets `today_sync: true` on the action and the item's result. The card says "Today changed", the clerk-done queue line has the note, and since a filed item is not pasted, the listener adds a one-time `clerk note: Today changed: manager must rebuild today.json slots and check Week` to the next paste (`state["clerk_today"]`), because the manager keeps `~/manager/today.json` in step with the board. Card replies and close notes never go to the clerk, and get no note.
 - Ollama down or the model missing: the clerk is skipped, one line in `listen.log`, and the items go to the manager at once.
 - One open card per day (posted even when Claude is out: dashbeam is separate), "Clerk did N things", lists every action of the day with ticket links, the clerk-done ids and the ones left. A new batch closes the earlier card (dismissed, "merged") and adds one with the whole day, so there is one to check and undo. `clerk-log.jsonl` is unchanged.
 - Ticket comments that arrive by the planbeam poll (not the queue) are not the clerk's; only queue items are (those are what the clerk's tools handle: a comment on a Life ticket in the queue is, as in `clerk run`).
@@ -41,20 +45,33 @@ The model sees one queue item at a time and can call only these tools:
 |---|---|---|
 | `search_tickets` | keyword search over open Life, How-to and Ideas tickets, and done Life tickets (flagged `done`: old how-tos live there) | read only |
 | `get_ticket` | a ticket's description (cut at 3000 characters, `...(trimmed)`) and last 3 comments; for a done Life ticket too; says `update_description_allowed` | read only |
-| `update_description` | rewrites the description of a Life ticket | only a ticket seen in this item, not done, and either empty or with a History line from `clerk (local model` (it made it); the code writes `## Now (updated ...)` (the model gives only plain sentences and steps), keeps the old `## History` and adds a line; before and after are in clerk-log |
-| `add_comment` | `clerk: ...` comment, with the queue id | Life only; only a ticket it saw in this item |
+| `update_description` | rewrites the description of an open Life ticket | only a ticket it read with `get_ticket` in this item, Life only, not done, not labelled `no-clerk`, description at most 3000 characters (else `add_comment`); the code writes `## Now (updated ...)` (the model gives only plain sentences and steps), keeps the old `## History` (or starts one) and adds the line "clerk rewrote the description (undo: `hyperbeam clerk undo ID`)"; the old text in full is `before` in clerk-log |
+| `add_comment` | `clerk: ...` comment, with the queue id | open tickets in Life, How-to and Ideas (never Plans); only a ticket it saw in this item; not `no-clerk` |
 | `create_ticket` | new Life ticket in the Inbox | time-15m/30m/1h label required; the code writes the description: `## Now (updated ...)`, the steps as a checklist, `## History` with the memo and its queue id |
-| `move_ticket` | column (Inbox, Today, This week) and/or due date | Life only; seen ticket only |
-| `tick_checklist` | ticks one unticked `- [ ]` line | the line must match uniquely, else refused with the open lines listed |
-| `finish` / `leave_for_manager` | ends the item | finish without any action counts as left |
+| `move_ticket` | column (Inbox, Today, This week: the open buckets of Life; not Done) and/or due date | Life only; seen ticket only; not `no-clerk`; into or out of Today sets `today_sync` |
+| `tick_checklist` | ticks one unticked `- [ ]` line | Life only; the line must match uniquely, else refused with the open lines listed |
+| `finish` | the item is fully handled | without any action counts as left |
+| `leave_for_manager` | hands over the rest: `done` (one line), `remaining` (a short self-contained request: ticket ids and facts), `context` (`#N title, one fact`), `reason` | with actions it is `clerk-partial`, without it is left |
 
-No shell, no file writes, no deletes, no closing or marking done, no priorities, no messages to anyone. Card replies and close notes in the queue are never given to it. The system prompt (`clerk_system` in `hb/clerk.py`) tells it to search before creating, to use an existing ticket for the same goal, and to leave anything about software, money, buying, court/custody, health choices, questions, plans, closing or commands for the manager, and to file only the simple part of a mixed item and leave the rest.
+A ticket labelled `no-clerk` is never changed (comment, move, tick, rewrite): the clerk may read it and leaves the item for the manager.
+
+No shell, no file writes, no deletes, no closing or marking done, no priorities, no messages to anyone. Card replies and close notes in the queue are never given to it. The system prompt (`clerk_system` in `hb/clerk.py`) tells it to go first on every item, to do every part it may (comments, ticks, moves, rewrites, new tickets: "the old text is saved, so rewriting is allowed"), then to hand over only the rest with a trimmed `remaining` ("never hand over the whole item when part of it was simple"). The rules about what is the manager's stay in the prompt, not in code: software, buying/orders, money decisions, court/custody, health choices, messages to other people, closing/deleting, questions, plans. "Leave the DECISION for the manager, but you may add the facts and file the simple parts." The code adds the guard rails that are about safety (seen/read tickets, Life only for moves and rewrites, `no-clerk`, nothing closed or deleted, no priorities); the model has no file, shell or journal tool.
 
 After a real run:
 - items it handled get the queue status `clerk-done` (not `handled`): the listener no longer pastes them, and the manager re-checks them from the card;
 - items it left stay `new` and reach the manager as usual;
 - `~/manager/clerk-log.jsonl` has one line per action (`at, run, queue_id, model, tool, ticket, args, before, after`) and one per item (`finish` / `leave_for_manager`);
-- one dashbeam card "Clerk did N things" lists every action with a link to the ticket, the clerk-done ids and the left ones, so the manager can review and undo.
+- one dashbeam card "Clerk did N things" lists every action with a link to the ticket and its undo id, the clerk-done ids, the partial ones and the left ones, so the manager can review and undo.
+
+## Undo
+
+Every action in `clerk-log.jsonl` has an `id` (`a-1b2c3d`, also in the card and, for a rewrite, in the ticket's History line). `hyperbeam clerk undo ID` takes an id or a queue id (all of that item's actions, newest first), shows what it would do, and only with `--yes` does it:
+- **description rewrite**: restores the saved `before` (refused when the description changed after the rewrite, e.g. by hand; the old text is still in the log line);
+- **move**: back to the old bucket and due date (refused when the ticket is elsewhere now; a due date the clerk added is removed);
+- **tick**: unticks the line;
+- **comment**: a comment cannot be deleted, so it posts `clerk: ignore my comment above (undone)`;
+- **create**: not undone (the clerk never deletes): close the ticket by hand.
+Each undone action gets an `undo` line in the log (it is not offered twice). Moves into/out of Today say so (the manager rebuilds `today.json`). Exit code 0 when everything could be undone, 2 when a step was refused, 1 when there is nothing to undo.
 
 ## Chat, trace, reports
 

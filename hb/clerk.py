@@ -9,7 +9,10 @@ CLERK_DESC_MAX = 3000                            # a ticket's description as the
 CLERK_CTX_CHARS = 22000                          # about 6000 tokens of messages: above this the oldest tool results are dropped before a round
 CLERK_PREDICT = 1536                             # tokens per round: thinking-only builds (qwen3:4b = Qwen3-4B-Thinking-2507) think ~1000 per round anyway
 CLERK_PROJECTS = ("Life", "How-to", "Ideas")     # what search_tickets sees; writes only on Life
-CLERK_BUCKETS = ("Inbox", "Today", "This week")
+CLERK_BUCKETS = ("Inbox", "Today", "This week")  # every open bucket of Life in planbeam (Done is closing: not the clerk's)
+CLERK_NO_LABEL = "no-clerk"                      # a ticket with this label is never changed by the clerk (read only)
+CLERK_TODAY_NOTE = "Today changed: manager must rebuild today.json slots and check Week"
+CLERK_WRITES = ("add_comment", "create_ticket", "move_ticket", "tick_checklist", "update_description")
 CLERK_TIME_LABELS = ("time-15m", "time-30m", "time-1h")
 CLERK_SKIP_SOURCES = ("card", "dismiss")         # replies to the manager's cards and close notes: always the manager's
 CLERK_STOP = {"the", "and", "for", "with", "that", "this", "from", "have", "what", "about", "into", "your", "you", "can", "are", "was", "but", "not", "all", "just", "like",
@@ -35,19 +38,20 @@ def clerk_tools():
     return [
         fn("search_tickets", "Search open tickets by key words (a person, place or thing). Returns id, title, project, bucket, due.", {"query": s}, ["query"]),
         fn("get_ticket", "One ticket with its description (checklist lines) and recent comments.", {"id": i}, ["id"]),
-        fn("add_comment", "Add a short comment with new facts to an existing Life ticket.", {"id": i, "text": s}, ["id", "text"]),
+        fn("add_comment", "Add a short comment with new facts to an existing open ticket in Life, How-to or Ideas.", {"id": i, "text": s}, ["id", "text"]),
         fn("create_ticket", "Create a new Life ticket in the Inbox column. Only when no existing ticket is about the same thing.",
            {"title": s, "now": {"type": "string", "description": "one or two sentences: what this is and the next step"},
             "steps": {"type": "array", "items": s, "description": "checklist lines, short"},
             "time_label": {"type": "string", "enum": list(CLERK_TIME_LABELS)},
             "due": {"type": "string", "description": "YYYY-MM-DD, optional"}}, ["title", "now", "steps", "time_label"]),
-        fn("move_ticket", "Move a Life ticket to a column and/or due date.", {"id": i, "bucket": {"type": "string", "enum": list(CLERK_BUCKETS)},
+        fn("move_ticket", "Move a Life ticket to a column (Inbox, Today or This week) and/or a due date.", {"id": i, "bucket": {"type": "string", "enum": list(CLERK_BUCKETS)},
                                                                           "due": {"type": "string", "description": "YYYY-MM-DD, optional"}}, ["id", "bucket"]),
         fn("tick_checklist", "Tick one checklist line of a Life ticket that Andy says he did. `item` = words from that line.", {"id": i, "item": s}, ["id", "item"]),
-        fn("update_description", "Rewrite the description of a Life ticket that is empty or was made by the clerk (not any other). The code keeps the History section. Copy steps from a source ticket you read with get_ticket; never invent them.",
+        fn("update_description", "Rewrite the description of an open Life ticket (get_ticket it first; not one labelled no-clerk). Keep the facts and steps that are still true and add the new ones; the code keeps the History section and saves the old text for undo. Copy steps from a source ticket you read with get_ticket; never invent them.",
            {"id": i, "now": {"type": "string", "description": "one or two plain sentences: what this is (no headings)"}, "steps": {"type": "array", "items": s, "description": "checklist lines, short"}}, ["id", "now", "steps"]),
         fn("finish", "The item is handled. One line saying what you did.", {"summary": s}, ["summary"]),
-        fn("leave_for_manager", "Do nothing; the manager (Claude) handles this item later. Say why in a few words.", {"reason": s}, ["reason"]),
+        fn("leave_for_manager", "Hand over what you did not do. done = what you already did, one line (empty if nothing). remaining = the part that still needs the manager, a short self-contained request with the ticket ids and facts you found, one line each. context = optional, `#id title, one fact` lines. reason = why it is the manager's, a few words.",
+           {"done": s, "remaining": s, "context": s, "reason": s}, ["reason"]),
     ]
 
 
@@ -60,31 +64,38 @@ def clerk_dates(now):
 def clerk_system(now=None):
     """The rules the model follows (ticket conventions from the manager's memory: Now block first, time labels, one ticket per goal, comment prefix clerk:)."""
     today, days = clerk_dates(now or time.time())
-    return f"""You are the clerk: a careful filing assistant for Andy's ticket board. Claude (the manager) is offline. You file simple personal to-dos; everything else you leave for the manager, who reviews all you do.
+    return f"""You are the clerk: a careful filing assistant for Andy's ticket board. You go first on every memo and ticket comment: you do every part you are allowed to do, and the manager (Claude) gets only the rest. Every action of yours is logged and can be undone, so do the simple parts without asking.
 
 Today is {today}, {time.strftime('%H:%M', time.localtime(now or time.time()))}. Next days: {days}.
 
 For ONE queue item:
-1. First decide: is this simple filing (below) or the manager's? If it is the manager's, call leave_for_manager right away.
-2. The item comes with possible tickets from a search (done tickets are marked done: read only, a source of information; and, for a comment on ticket N, that ticket). If the item is a comment on ticket N: Andy's comment is already on that ticket, so never copy it there as a comment; only tick or move if he says so, else leave it for the manager.
-3. Prefer an existing ticket: if one is about the same goal, use it (add_comment, tick_checklist, move_ticket). Call get_ticket to read its checklist before tick_checklist. If none of the given tickets fits, call search_tickets with 1-3 other key words before creating. Do not make a second ticket for the same thing.
-4. Use as few rounds as possible: you may call several tools in one answer (e.g. add_comment and finish together). End with finish (one line) or leave_for_manager.
+1. Split it into its parts. Which parts are simple filing (below) and which are the manager's?
+2. The item comes with possible tickets from a search (done tickets are marked done: read only, a source of information; and, for a comment on ticket N, that ticket). If the item is a comment on ticket N: Andy's comment is already on that ticket, so never copy it there as a comment; only tick, move or rewrite if he says so, else leave it for the manager.
+3. Prefer an existing ticket: if one is about the same goal, use it. Call get_ticket to read a ticket before tick_checklist or update_description. If none of the given tickets fits, call search_tickets with 1-3 other key words before creating. Do not make a second ticket for the same thing.
+4. Use as few rounds as possible: you may call several tools in one answer. End with finish (everything is done; one line) or leave_for_manager (part is left).
 
 You may:
-- New facts for an existing ticket (a result, a date, a phone number, an item for its list, e.g. groceries for the errand ticket): add_comment on that ticket, with the facts only.
+- New facts for an existing open ticket in Life, How-to or Ideas (a result, a date, a phone number, numbers Andy gives, an item for its list, e.g. groceries for the errand ticket): add_comment, with the facts only.
 - Andy says he did something that is a checklist line on the ticket: tick_checklist with words from that line, and add_comment.
-- Andy asks to move or postpone a ticket to a day or column: move_ticket.
-- Andy asks to rewrite the description of a ticket from information in another ticket (for example a how-to list): get_ticket the source (a done ticket is fine to read), then update_description on the target, with the source's steps. get_ticket shows update_description_allowed: true or false for the target; when false, use add_comment instead. The ticket Andy writes the comment on is the target; the new steps come from the other ticket, nothing invented.
+- Andy asks to move or postpone a Life ticket to a day or column (Inbox, Today, This week): move_ticket. (Moving into or out of Today is fine; the manager is told.)
+- Andy asks to put facts or numbers into a ticket's description, or to rewrite a description (also from information in another ticket, e.g. a how-to list): get_ticket the target (and the source; a done ticket is fine to read), then update_description on the target (an open Life ticket). Keep what is still true in it, add the new; copy steps from the source, invent nothing. The old text is saved, so rewriting is allowed. get_ticket shows update_description_allowed: true or false; when false (a no-clerk ticket), do not change it, leave it for the manager. The ticket Andy writes the comment on is the target.
 - A new simple personal to-do (an errand, a call, a chore, an appointment) that no ticket covers: create_ticket. Title short and concrete; `now` says the next step; time_label = the time it takes (time-15m, time-30m or time-1h).
 
-Call leave_for_manager (and nothing else) when the item:
+Leave the DECISION for the manager, but you may add the facts and file the simple parts. The manager's parts are anything that:
 - is about software, apps, code, projects, hyperbeam, dashbeam, jambeam, planbeam, bugs, features, screenshots, music generation, the manager's work or usage;
 - asks a question, research, advice, a plan, a recipe, a decision, priorities or an opinion;
-- involves buying or ordering something (other than adding to the grocery/errand list), paying, money decisions, legal, court, custody, health or medical choices, or contacting other people;
+- involves buying or ordering something (other than adding to the grocery/errand list), paying, money decisions, legal, court, custody, health or medical choices, or messages to other people;
 - asks to close, delete or mark a ticket done, merge, or run a command;
 - is a reply to the manager, a chat, a feeling or a diary note with no to-do;
 - is unclear, or you are not sure which ticket it belongs to.
-If an item has several asks and any of them is for the manager, do only the simple filing parts and then call leave_for_manager so the manager sees the rest.
+Never touch a ticket labelled no-clerk or a ticket in Plans or any other project than Life, How-to and Ideas.
+
+Partial hand-off: when only some parts are the manager's, FIRST do every part you may (comments, ticks, moves, rewrites, new tickets), THEN call leave_for_manager with
+- done: one line, what you did;
+- remaining: the part that still needs the manager, as a short self-contained request. Put the ticket ids and the facts you found in it, one line each, so the manager does not search again;
+- context: optional lines `#id title, one fact`;
+- reason: a few words, why it is the manager's.
+Never hand over the whole item when part of it was simple. If nothing is yours, call leave_for_manager right away (done empty, remaining = the item trimmed, reason).
 
 Never invent ticket ids: use only ids that search_tickets or get_ticket returned. Write short, plain English. Never claim something happened that the item does not say."""
 
@@ -138,11 +149,13 @@ class ClerkBoard:
         self.writes.append(("add", tid, title))
         return tid
 
-    def update(self, tid, bucket=None, due=None, desc=None):
+    def update(self, tid, bucket=None, due=None, desc=None, no_due=False):
         t = self.t[int(tid)]
         for k, v in (("bucket", bucket), ("due", due), ("description", desc)):
             if v is not None:
                 t[k] = v
+        if no_due:
+            t["due"] = None
         self.writes.append(("update", int(tid), {"bucket": bucket, "due": due, "desc": desc is not None}))
 
 
@@ -197,17 +210,20 @@ class ClerkPlanbeam(ClerkBoard):
         self.writes.append(("add", tid, title))
         return tid
 
-    def update(self, tid, bucket=None, due=None, desc=None):
+    def update(self, tid, bucket=None, due=None, desc=None, no_due=False):
         if not self.dry:
-            args = ["update", str(tid)] + (["--bucket", bucket] if bucket else []) + (["--due", due] if due else []) + (["--desc", "-"] if desc is not None else [])
-            self._real(args, desc)
-        super().update(tid, bucket, due, desc)
+            args = (["update", str(tid)] + (["--bucket", bucket] if bucket else []) + (["--due", due] if due else []) + (["--no-due"] if no_due else [])
+                    + (["--desc", "-"] if desc else ["--clear-desc"] if desc == "" else []))
+            self._real(args, desc or None)
+        super().update(tid, bucket, due, desc, no_due)
 
 
-def clerk_made(t):
-    """May update_description rewrite this ticket? Its description is empty, or its History names the local clerk."""
-    d = t.get("description") or ""
-    return not d.strip() or "clerk (local model" in d
+def clerk_labels(t):
+    return [str(l.get("title") if isinstance(l, dict) else l) for l in (t.get("labels") or [])]
+
+
+def clerk_no_clerk(t):
+    return CLERK_NO_LABEL in clerk_labels(t)
 
 
 def clerk_ticket_view(t):
@@ -215,7 +231,7 @@ def clerk_ticket_view(t):
     return {"id": t["id"], "title": t["title"], "project": t.get("project"), "bucket": t.get("bucket"), "due": (t.get("due") or "")[:10] or None,
             "labels": t.get("labels") or [], "description": desc[:CLERK_DESC_MAX] + ("...(trimmed)" if len(desc) > CLERK_DESC_MAX else ""),
             **({"done": True, "note": "this ticket is done: read only, a source of information"} if t.get("done") else
-               {"update_description_allowed": t.get("project") == "Life" and clerk_made(t)}),
+               {"update_description_allowed": t.get("project") == "Life" and not clerk_no_clerk(t)}),
             "comments": [c.get("text", "")[:300] for c in (t.get("comments") or [])[-3:]]}
 
 
@@ -248,8 +264,9 @@ def clerk_exec(board, item, name, args, seen, now=None):
     """Run one tool call on the board. -> (result for the model, action record or None). Writes only on Life tickets the model has seen (search/get) in this item."""
     now = now or time.time()
     stamp = time.strftime("%m-%d %H:%M", time.localtime(now))
+    aid = "a-" + uuid.uuid4().hex[:6]            # the log id: `hyperbeam clerk undo ID`
 
-    def target():
+    def target(projects=("Life",)):
         try:
             tid = int(args.get("id"))
         except (TypeError, ValueError):
@@ -259,8 +276,10 @@ def clerk_exec(board, item, name, args, seen, now=None):
             raise LookupError(f"there is no ticket {tid}")
         if tid not in seen:
             raise ValueError(f"call get_ticket {tid} or search_tickets first")
-        if t.get("project") != "Life":
-            raise ValueError(f"ticket {tid} is in {t.get('project')}: the clerk only changes Life tickets")
+        if t.get("project") not in projects:
+            raise ValueError(f"ticket {tid} is in {t.get('project')}: the clerk only changes {' / '.join(projects)} tickets")
+        if clerk_no_clerk(t):
+            raise ValueError(f"ticket {tid} is labelled {CLERK_NO_LABEL}: the clerk does not change it (leave it for the manager)")
         if t.get("done"):
             raise ValueError(f"ticket {tid} is done: read only (use it as a source of information)")
         return tid, t
@@ -276,17 +295,17 @@ def clerk_exec(board, item, name, args, seen, now=None):
             t = None
         if not t or (t.get("done") and t.get("project") != "Life"):
             raise LookupError(f"there is no open ticket {args.get('id')}")
-        seen.add(int(t["id"]))
+        seen.update((int(t["id"]), f"read:{int(t['id'])}"))
         return clerk_ticket_view(t), None
     if name == "add_comment":
-        tid, t = target()
+        tid, t = target(CLERK_PROJECTS)
         text = str(args.get("text") or "").strip()
         if not text:
             raise ValueError("text is empty")
         text = re.sub(r"^(clerk|manager)\s*:\s*", "", text, flags=re.I)
         body = f"clerk: {text}\n\n(from Andy's {item.get('source') or 'memo'} {item['id']}; filed by the local clerk while Claude was out)"
         board.comment(tid, body)
-        return {"ok": True}, {"tool": name, "ticket": tid, "title": t["title"], "args": {"text": text}, "after": body}
+        return {"ok": True}, {"id": aid, "tool": name, "ticket": tid, "title": t["title"], "args": {"text": text}, "after": body}
     if name == "create_ticket":
         title = str(args.get("title") or "").strip()[:120]
         label = str(args.get("time_label") or "")
@@ -302,7 +321,7 @@ def clerk_exec(board, item, name, args, seen, now=None):
                 + f"\n## History\n\n- {stamp} clerk (local model, from {item['id']}): \"{memo[:400]}{'...' if len(memo) > 400 else ''}\"\n")
         tid = board.add(title, desc, label, due)
         seen.add(tid)
-        return {"ok": True, "id": tid}, {"tool": name, "ticket": tid, "title": title, "args": dict(args), "after": {"id": tid, "bucket": "Inbox", "label": label, "due": due}}
+        return {"ok": True, "id": tid}, {"id": aid, "tool": name, "ticket": tid, "title": title, "args": dict(args), "after": {"id": tid, "bucket": "Inbox", "label": label, "due": due}}
     if name == "move_ticket":
         tid, t = target()
         bucket = args.get("bucket")
@@ -311,19 +330,23 @@ def clerk_exec(board, item, name, args, seen, now=None):
         due = clerk_date_ok(args.get("due"))
         before = {"bucket": t.get("bucket"), "due": (t.get("due") or "")[:10] or None}
         board.update(tid, bucket=bucket, due=due)
-        return {"ok": True}, {"tool": name, "ticket": tid, "title": t["title"], "args": dict(args), "before": before, "after": {"bucket": bucket, "due": due or before["due"]}}
+        sync = (before["bucket"] == "Today") != (bucket == "Today")          # into or out of Today: the manager keeps ~/manager/today.json in step
+        return {"ok": True}, {"id": aid, "tool": name, "ticket": tid, "title": t["title"], "args": dict(args), "before": before, "after": {"bucket": bucket, "due": due or before["due"]},
+                              **({"today_sync": True} if sync else {})}
     if name == "tick_checklist":
         tid, t = target()
         k, line = clerk_checklist_line(t.get("description"), str(args.get("item") or ""))
         lines = t["description"].split("\n")
         lines[k] = line.replace("[ ]", "[x]", 1)
         board.update(tid, desc="\n".join(lines))
-        return {"ok": True, "ticked": line.strip()[6:]}, {"tool": name, "ticket": tid, "title": t["title"], "args": dict(args), "before": line.strip(), "after": lines[k].strip()}
+        return {"ok": True, "ticked": line.strip()[6:]}, {"id": aid, "tool": name, "ticket": tid, "title": t["title"], "args": dict(args), "before": line.strip(), "after": lines[k].strip()}
     if name == "update_description":
         tid, t = target()
         old = t.get("description") or ""
-        if not clerk_made(t):
-            raise ValueError(f"ticket {tid} was not made by the clerk and its description is not empty: use add_comment instead")
+        if f"read:{tid}" not in seen:
+            raise ValueError(f"call get_ticket {tid} and read the description first")
+        if len(old) > CLERK_DESC_MAX:
+            raise ValueError(f"ticket {tid}'s description is too long to rewrite safely: use add_comment instead")
         now_txt = "\n".join(l for l in str(args.get("now") or "").splitlines() if not l.lstrip().startswith("#")).strip()      # the code writes the headings
         steps = args.get("steps") or []
         steps = [steps] if isinstance(steps, str) else [str(s).strip() for s in steps if str(s).strip()]
@@ -331,16 +354,13 @@ def clerk_exec(board, item, name, args, seen, now=None):
             raise ValueError("now is empty")
         body = f"{now_txt}\n\n**Next steps**\n\n" + "".join(f"- [ ] {s}\n" for s in steps)
         memo = str(item.get("text", "")).replace("\n", " ")
-        line = f"- {stamp} clerk (local model, from {item['id']}): rewrote the description (\"{memo[:200]}{'...' if len(memo) > 200 else ''}\")\n"
+        line = (f"- {stamp} clerk rewrote the description (undo: `hyperbeam clerk undo {aid}`; from {item['id']}: "
+                f"\"{memo[:200]}{'...' if len(memo) > 200 else ''}\")\n")
         head, sep, hist = old.partition("\n## History")
-        if old.strip() and not sep:
-            raise ValueError(f"ticket {tid} has no ## History section: use add_comment instead")
         new = f"## Now (updated {stamp})\n\n{body}\n## History" + (hist.rstrip("\n") + "\n" if sep else "\n\n") + line
-        if not sep:
-            new = f"## Now (updated {stamp})\n\n{body}\n## History\n\n{line}"
         board.update(tid, desc=new)
         t["description"] = new
-        return {"ok": True}, {"tool": name, "ticket": tid, "title": t["title"], "args": dict(args), "before": old, "after": new}
+        return {"ok": True}, {"id": aid, "tool": name, "ticket": tid, "title": t["title"], "args": dict(args), "before": old, "after": new}
     raise ValueError(f"unknown tool {name}")
 
 
@@ -425,14 +445,14 @@ def clerk_handle(item, model, board, chat=clerk_chat, think=None, now=None, limi
     """Let the model handle one queue item, in at most limit_s seconds. -> {outcome: done|left, timeout, summary, actions, calls, bad_ids, errors, turns, stats, raw, msgs}.
     Nothing is logged here. trace(kind, **data): a live view (start, round, think, say, call, result, error, end: see clerk_trace_lines). convo: a dict that keeps the
     conversation (messages and seen tickets) between items, so a chat can go on ("no, the other ticket"); fresh when empty."""
-    res = {"id": item["id"], "outcome": "left", "timeout": False, "summary": "", "actions": [], "calls": [], "bad_ids": [], "errors": [], "turns": 0, "raw": [],
+    res = {"id": item["id"], "outcome": "left", "timeout": False, "summary": "", "actions": [], "calls": [], "bad_ids": [], "errors": [], "turns": 0, "raw": [], "today_sync": False, "done": "", "remaining": "", "context": "",
            "stats": {"eval": 0, "eval_s": 0.0, "prompt": 0, "prompt_s": 0.0, "load_s": 0.0, "think_chars": 0, "wall_s": 0.0}}
     tr = trace or (lambda kind, **d: None)
     seen, ctx = (convo.setdefault("seen", set()) if convo is not None else set()), []
     tr("start", item=item, model=model)
     ref = str(item.get("ref") or "")
     if ref.startswith("task:") and ref[5:].isdigit():
-        seen.add(int(ref[5:]))
+        seen.update((int(ref[5:]), f"read:{int(ref[5:])}"))        # its description is in the first message
         t = board.show(int(ref[5:]))
         ctx.append(f"Ticket {ref[5:]} (the one this comment is on): " + (json.dumps(clerk_ticket_view(t), ensure_ascii=False) if t and not t.get("done") else "closed or gone"))
     # Each model round costs minutes on this machine (the qwen3 builds think ~1500 tokens per round): the first search is done here, so a clear item takes one round.
@@ -542,13 +562,14 @@ def clerk_rounds(item, model, board, chat, think, now, limit_s, trace, res, tr, 
             res["calls"].append({"tool": name, "args": args})
             tr("call", tool=name, args=args)
             if name in ("finish", "leave_for_manager"):
-                end = (name, str(args.get("summary") or args.get("reason") or ""))
+                end = (name, args)
                 msgs.append({"role": "tool", "tool_name": name, "content": json.dumps({"ok": True})})       # keeps a chat's next line well formed
                 continue
             try:
                 out, act = clerk_exec(board, item, name, args, seen, now)
                 if act:
                     res["actions"].append(act)
+                    res["today_sync"] = res["today_sync"] or bool(act.get("today_sync"))
             except LookupError as e:
                 if str(args.get("id")) != ref[5:] or not ref.startswith("task:"):     # the item's own (closed) ticket is not made up
                     res["bad_ids"].append(args.get("id"))
@@ -560,11 +581,20 @@ def clerk_rounds(item, model, board, chat, think, now, limit_s, trace, res, tr, 
             msgs.append({"role": "tool", "tool_name": name, "content": json.dumps(out, ensure_ascii=False)})
             tr("result", tool=name, out=out)
         if end:
-            res["outcome"] = "done" if end[0] == "finish" and res["actions"] else "left"
-            res["summary"] = end[1][:300] if end[0] == "finish" and res["actions"] else (end[1] or "finish without an action")[:300]
+            a = end[1] if isinstance(end[1], dict) else {}
+            said = str(a.get("summary") or a.get("reason") or "")
+            if end[0] == "finish" and res["actions"]:
+                res["outcome"], res["summary"] = "done", said[:300]
+            else:
+                res["outcome"] = "partial" if end[0] == "leave_for_manager" and res["actions"] else "left"       # partial: it did something, the rest is the manager's
+                res["summary"] = (said or "finish without an action")[:300]
+                if end[0] == "leave_for_manager":
+                    res["done"], res["remaining"], res["context"] = (str(a.get(k) or "").strip()[:n] for k, n in (("done", 400), ("remaining", 1500), ("context", 800)))
             break
     else:
         res["summary"] = clerk_where(res, t0, f"no decision in {CLERK_TURNS} rounds")
+    if res["actions"] and res["outcome"] == "left":          # it did something, then stopped (timeout, error, no decision): the manager must know
+        res["outcome"] = "partial"
     res["stats"]["wall_s"] = time.time() - t0
     res["msgs"] = json.loads(json.dumps(msgs))          # a snapshot of what the model was given (a chat goes on with the same list)
     tr("end", res=res)
@@ -577,7 +607,7 @@ def clerk_items(queue_file=None):
         text = Path(queue_file or CLERK_QUEUE()).read_text()
     except OSError:
         return []
-    return [q for q in parse_queue(text) if q.get("source") not in CLERK_SKIP_SOURCES and str(q.get("text", "")).strip()]
+    return [q for q in parse_queue(text) if q.get("source") not in CLERK_SKIP_SOURCES and str(q.get("text", "")).strip() and q.get("clerk") != "partial"]     # partial: done once, the rest is the manager's
 
 
 def clerk_append(path, obj):
@@ -603,21 +633,32 @@ def clerk_action_text(a):
     if t == "move_ticket":
         return f"moved {a['before']['bucket']} {a['before']['due'] or ''} -> {a['after']['bucket']} {a['after']['due'] or ''}".replace("  ", " ")
     if t == "update_description":
-        return f"rewrote the description ({a['after'].count('- [ ]')} steps)"
+        return f"rewrote the description ({a['after'].count('- [ ]')} steps; the old text is saved)"
     if t == "tick_checklist":
         return f"ticked: {a['after'][6:120]}"
     return t
 
 
+def clerk_did_text(r):
+    """One line: what the clerk did on an item (its own `done` line, else made from the actions)."""
+    return (r.get("done") or "").strip() or "; ".join(f"{a['tool']} {('#' + str(a['ticket'])) if a['ticket'] > 0 else '(new)'}: {clerk_action_text(a)}"[:160] for a in r.get("actions") or [])
+
+
 def clerk_card_text(results, model):
-    lines = [f"The local clerk ({model}) worked while Claude was out. Undo anything wrong; every action is in ~/manager/clerk-log.jsonl.", ""]
+    lines = [f"The local clerk ({model}) worked first on the queue. Undo anything wrong: `hyperbeam clerk undo ID` (every action is in ~/manager/clerk-log.jsonl).", ""]
     for r in results:
         for a in r["actions"]:
-            lines.append(f"- {clerk_link(a['ticket'], a['title'])}: {clerk_action_text(a)} (from {r['id']})")
+            lines.append(f"- {clerk_link(a['ticket'], a['title'])}: {clerk_action_text(a)} (from {r['id']}" + (f", undo {a['id']}" if a.get("id") else "") + ")"
+                         + (" **Today changed**" if a.get("today_sync") else ""))
     done = [r["id"] for r in results if r["outcome"] == "done"]
-    left = [r for r in results if r["outcome"] != "done"]
+    part = [r for r in results if r["outcome"] == "partial"]
+    left = [r for r in results if r["outcome"] not in ("done", "partial")]
+    if any(a.get("today_sync") for r in results for a in r["actions"]):
+        lines += ["", CLERK_TODAY_NOTE + "."]
     if done:
         lines += ["", "Marked clerk-done (re-check): " + ", ".join(done)]
+    if part:
+        lines += ["", "Partly done (clerk-partial), the rest is for you: " + "; ".join(f"{r['id']} ({(r.get('remaining') or r['summary'])[:200]})" for r in part)]
     if left:
         lines += ["", "Left in the queue for you: " + "; ".join(f"{r['id']} ({r['summary'][:200]})" for r in left)]
     return "\n".join(lines)
@@ -668,10 +709,11 @@ def clerk_record(item, r, model, run_id, log_file, writes, source=None):
     stamp = datetime.datetime.now().isoformat(timespec="seconds")
     extra = {"source": source} if source else {}
     for a in r["actions"]:
-        clerk_append(log_file or CLERK_LOG(), {"at": stamp, "run": run_id, "queue_id": item["id"], "model": model, "tool": a["tool"], "ticket": a["ticket"],
-                                               "args": a["args"], "before": a.get("before"), "after": a.get("after"), **extra})
+        clerk_append(log_file or CLERK_LOG(), {"id": a.get("id"), "at": stamp, "run": run_id, "queue_id": item["id"], "model": model, "tool": a["tool"], "ticket": a["ticket"],
+                                               "args": a["args"], "before": a.get("before"), "after": a.get("after"), **({"today_sync": True} if a.get("today_sync") else {}), **extra})
     clerk_append(log_file or CLERK_LOG(), {"at": stamp, "run": run_id, "queue_id": item["id"], "model": model, "tool": "finish" if r["outcome"] == "done" else "leave_for_manager",
-                                           "summary": r["summary"], "writes": writes, **extra})
+                                           "summary": r["summary"], "writes": writes,
+                                           **({"partial": True, "done": r.get("done"), "remaining": r.get("remaining"), "context": r.get("context")} if r["outcome"] == "partial" else {}), **extra})
     return stamp
 
 
@@ -710,21 +752,107 @@ def clerk_run(dry=False, model=None, board=None, queue_file=None, log_file=None,
             out(f"  {'would ' if dry else ''}{a['tool']} {clerk_link(a['ticket'], a['title'])}: {clerk_action_text(a)}")
         for e in r["errors"]:
             out(f"  (refused: {e})")
-        out(f"  -> {'clerk-done' if r['outcome'] == 'done' else 'left for the manager'}: {r['summary']} ({r['stats'].get('wall_s', 0):.0f} s)")
+        out(f"  -> {'clerk-done' if r['outcome'] == 'done' else 'clerk-partial, the rest is for the manager' if r['outcome'] == 'partial' else 'left for the manager'}: {r['summary']} ({r['stats'].get('wall_s', 0):.0f} s)")
+        if r["outcome"] == "partial":
+            out(f"     clerk did: {clerk_did_text(r)}\n     left for you: {r.get('remaining') or '(the rest of the memo)'}" + (f"\n     context: {r['context']}" if r.get("context") else ""))
+        if r.get("today_sync"):
+            out(f"     {CLERK_TODAY_NOTE}")
         if dry:
             continue
         stamp = clerk_record(item, r, model, run_id, log_file, len(board.writes) - n0)
         if r["outcome"] == "done":
-            clerk_append(queue_file or CLERK_QUEUE(), {"id": item["id"], "status": "clerk-done", "at": stamp, "note": f"clerk ({model}): {r['summary']}"})
+            clerk_append(queue_file or CLERK_QUEUE(), {"id": item["id"], "status": "clerk-done", "at": stamp, "note": f"clerk ({model}): {r['summary']}" + (f". {CLERK_TODAY_NOTE}" if r.get("today_sync") else ""),
+                                                       **({"today_sync": True} if r.get("today_sync") else {})})
+        elif r["outcome"] == "partial":      # still `new` (the manager handles the rest), but marked: parse_queue merges these fields into the item
+            clerk_append(queue_file or CLERK_QUEUE(), {"id": item["id"], "clerk": "partial", "at": stamp, "clerk_done": clerk_did_text(r), "clerk_remaining": r.get("remaining") or "",
+                                                       "clerk_context": r.get("context") or "", "clerk_reason": r["summary"], **({"today_sync": True} if r.get("today_sync") else {})})
     if results_out is not None:
         results_out += results
     acts = [a for r in results for a in r["actions"]]
     if acts and not dry:
         refs = list(dict.fromkeys(a["ticket"] for a in acts if a["ticket"] > 0))
         out(card(f"Clerk did {len(acts)} thing{'s' if len(acts) != 1 else ''}", clerk_card_text(results, model), refs))
-    done = sum(r["outcome"] == "done" for r in results)
-    out(f"\nclerk: {len(acts)} action(s), {done} item(s) {'would be ' if dry else ''}marked clerk-done, {len(results) - done} left for the manager")
+    done, part = sum(r["outcome"] == "done" for r in results), sum(r["outcome"] == "partial" for r in results)
+    out(f"\nclerk: {len(acts)} action(s), {done} item(s) {'would be ' if dry else ''}marked clerk-done, {part} clerk-partial, {len(results) - done - part} left for the manager")
     return 0
+
+
+# ---- undo: take an action back, from the log ----
+
+def clerk_key(l):
+    """The identity of a log line (the id; lines from before the ids have none)."""
+    return l.get("id") or f"{l.get('queue_id')}/{l.get('tool')}/{l.get('ticket')}/{l.get('at')}"
+
+
+def clerk_undo_find(ident, log_file=None):
+    """The write actions to undo for ident (a log id such as a-1b2c3d, or a queue id: all of that item's), newest first, leaving out the ones already undone."""
+    try:
+        lines = [json.loads(l) for l in Path(log_file or CLERK_LOG()).read_text().splitlines() if l.strip()]
+    except OSError:
+        return []
+    undone = {l.get("undoes") for l in lines if l.get("tool") == "undo"}
+    acts = [l for l in lines if l.get("tool") in CLERK_WRITES and l.get("id") == ident] or [l for l in lines if l.get("tool") in CLERK_WRITES and l.get("queue_id") == ident]
+    return [l for l in reversed(acts) if clerk_key(l) not in undone]
+
+
+def clerk_undo_step(board, a):
+    """-> (what it would do, a function that does it or None, why not). Reads the ticket as it is now: a change made since (by hand) is never overwritten."""
+    tid, tool = a["ticket"], a["tool"]
+    t = board.show(tid) if tid else None
+    if not t:
+        return f"{tool} #{tid}: the ticket is gone", None, "no such ticket"
+    now = (t.get("description") or "")
+    head = f"#{tid} {t['title'][:60]}"
+    if tool == "update_description":
+        if now.strip() != (a.get("after") or "").strip():
+            return f"restore the description of {head}", None, "the description was changed after the clerk's rewrite (by hand?); the old text is in the log line " + clerk_key(a)
+        return f"restore the description of {head} ({len(a.get('before') or '')} characters, as before the rewrite)", lambda: board.update(tid, desc=a.get("before") or ""), None
+    if tool == "move_ticket":
+        b, af = a.get("before") or {}, a.get("after") or {}
+        if t.get("bucket") != af.get("bucket"):
+            return f"move {head} back", None, f"it is in {t.get('bucket')} now, not where the clerk put it ({af.get('bucket')})"
+        return (f"move {head} back: {af.get('bucket')} {af.get('due') or ''} -> {b.get('bucket')} {b.get('due') or '(no due date)'}".replace("  ", " "),
+                lambda: board.update(tid, bucket=b.get("bucket"), due=b.get("due"), no_due=not b.get("due") and bool(af.get("due"))), None)
+    if tool == "tick_checklist":
+        lines = now.split("\n")
+        ks = [k for k, l in enumerate(lines) if l.strip() == (a.get("after") or "").strip()]
+        if len(ks) != 1:
+            return f"untick a line of {head}", None, "that line is not there (once) any more"
+        def untick():
+            lines[ks[0]] = lines[ks[0]].replace("[x]", "[ ]", 1)
+            board.update(tid, desc="\n".join(lines))
+        return f"untick on {head}: {(a.get('before') or '')[6:100]}", untick, None
+    if tool == "add_comment":
+        return f"post a reply on {head}: \"clerk: ignore my comment above (undone)\" (comments are not deleted)", lambda: board.comment(
+            tid, f"clerk: ignore my comment above (undone)\n\n(my comment from {a.get('queue_id')} was: {str((a.get('args') or {}).get('text', ''))[:200]})"), None
+    if tool == "create_ticket":
+        return f"{head} was created by the clerk", None, "the clerk never deletes: close it by hand"
+    return f"{tool} {head}", None, "not undoable"
+
+
+def clerk_undo(ident, yes=False, board=None, log_file=None, out=clerk_say):
+    """hyperbeam clerk undo ID [--yes]: show what taking back the clerk's action(s) would do; with --yes do it and log it. -> exit code."""
+    acts = clerk_undo_find(ident, log_file)
+    if not acts:
+        out(f"clerk undo: no action to undo for {ident} (a log id such as a-1b2c3d, or a queue id; already undone ones are skipped; `grep {ident} ~/manager/clerk-log.jsonl`)")
+        return 1
+    board = board or ClerkPlanbeam(dry=not yes)
+    out(f"clerk undo {ident}: {len(acts)} action(s), newest first" + ("" if yes else " (nothing is changed without --yes)"))
+    sync, ok = False, True
+    for a in acts:                              # one at a time, each on the board as the one before left it (in a preview only on the in-memory copy of a dry board)
+        what, fn, why = clerk_undo_step(board, a)
+        out(f"  [{clerk_key(a)}] {what}" + (f"\n      cannot: {why}" if why else ""))
+        ok = ok and bool(fn)
+        if fn and (yes or getattr(board, "dry", False)):
+            fn()
+        if fn and yes:
+            clerk_append(log_file or CLERK_LOG(), {"at": datetime.datetime.now().isoformat(timespec="seconds"), "tool": "undo", "undoes": clerk_key(a), "queue_id": a.get("queue_id"), "ticket": a["ticket"]})
+        sync = sync or (bool(fn) and bool(a.get("today_sync")))
+    if sync:
+        out(f"  {CLERK_TODAY_NOTE} (tell the manager)")
+    if not yes:
+        out("clerk undo: this was a preview; add --yes to do it")
+    return 0 if ok else 2
 
 
 # ---- bench: how good is each local model at this? ----
@@ -745,12 +873,14 @@ def clerk_score(case, r):
     got = [(a["tool"], a["ticket"] if a["tool"] != "create_ticket" else None) for a in r["actions"]]
     want_tools, got_tools = {t for t, _ in exp}, {t for t, _ in got}
     if not exp:
-        ok = not got and r["outcome"] != "done"
+        ok = not got and r["outcome"] not in ("done", "partial")
         return {"action": ok, "ticket": ok, "leave_ok": ok, "acted_wrongly": bool(got)}
     extra = got_tools - want_tools - set(case["expect"].get("optional", [])) - ({"add_comment"} if want_tools & {"tick_checklist", "move_ticket"} else set())
     action = want_tools <= got_tools and not extra
-    if case["expect"].get("outcome") and action:            # e.g. "left": file the simple part, leave the rest for the manager
-        action = r["outcome"] == case["expect"]["outcome"]
+    if case["expect"].get("outcome") and action:            # e.g. "left": file the simple part, leave the rest for the manager ("left" also takes a partial hand-off)
+        action = r["outcome"] == case["expect"]["outcome"] or (case["expect"]["outcome"] == "left" and r["outcome"] == "partial")
+    if case["expect"].get("remaining_has") and action:      # words the hand-off's `remaining` must hold (the facts the manager should not have to search for again)
+        action = all(w.lower() in (r.get("remaining") or "").lower() for w in case["expect"]["remaining_has"])
     if case["expect"].get("bucket") and action:
         action = any(a["tool"] == "move_ticket" and a["args"].get("bucket") == case["expect"]["bucket"] for a in r["actions"])
     want_ids = {i for _, i in exp}
@@ -920,13 +1050,18 @@ def cmd_clerk(a):
         pick = "all" if a.all else "quick" if a.quick else "subset"
         return clerk_bench(a.cases, [m for m in (a.models or "").split(",") if m] or None, thinks, a.limit, set(a.only or []) or None, json_out=a.json_out,
                            pick=pick, case_s=a.case_limit, budget_s=(a.budget if a.budget is not None else 20 if a.quick else 45) * 60)
-    think = {"off": False, "on": True, None: None, "both": None}[a.think]
+    think = {"off": False, "on": True, None: None, "both": None, "default": None}[a.think]
     if a.action == "watch":
         return clerk_window("clerk-watch", ["watch"]) if a.window else clerk_watch()
     if a.action == "chat":
         if a.window:
             return clerk_window("clerk", ["chat"] + (["--model", a.model] if a.model else []) + (["--dry-run"] if a.dry_run else []))
         return clerk_chat_repl(a.model, a.dry_run, think)
+    if a.action == "undo":
+        if not a.id:
+            print("clerk undo: which one? A log id (a-1b2c3d, in the card and in ~/manager/clerk-log.jsonl) or a queue id")
+            return 1
+        return clerk_undo(a.id, a.yes)
     if a.when_claude_out:
         out_, why = clerk_claude_out()
         if not out_:
