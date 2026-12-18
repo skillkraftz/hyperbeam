@@ -18,7 +18,7 @@ can break something live.
 - **A short report** per task: the task, Claude's final message, branch, commits, PR, and a link to the full transcript for when you need the long form. `hyperbeam reports` lists them with what each cost (tokens, calls, active minutes, lab seconds); `hyperbeam copy-last` copies Claude's last message.
 - **A session per project:** one tmux session with Claude Code, a shell, the services (started in order, on a fixed port) and logs. The sidebar shows status dots (running,
   Claude working or waiting, PR open) and `»` on a project with a worker. The phone attaches to the same sessions over SSH (Tailscale).
-- **The lab.** All agent testing runs as a separate user (`hyperbeam lab run --why TEXT -- COMMAND`; the reason is logged, options go before the command), so tests and test servers can't touch your live sessions. Each checkout and each git worktree has its own copy there.
+- **The lab.** All agent testing runs as a separate user (`hyperbeam lab run --why TEXT -- COMMAND`; the reason is logged, options go before the command), so tests and test servers can't touch your live sessions. Each checkout and each git worktree has its own copy there; copies unused for 3 days are removed by `hyperbeam lab prune` (also automatic when the lab disk is over 70% full; `--dry-run` shows what it would remove, `--caches` trims the package caches).
 - **Search over everything said and done:** `hyperbeam tool recall search QUERY` looks through Claude Code transcripts, claude.ai exports, dictation notes and the manager's notes (see below).
 - **The same verbs everywhere:** `install`, `update`, `test`, `version`, `help`, `restart`, for every project, plus **Merge** (merges a project's open PRs oldest first, then updates it). An update never stops on an untracked file the pull brings (e.g. `uv.lock`): it is moved to the project data `aside/` folder and the pull retried. If the only dirty files are lockfiles (`uv.lock`, `package-lock.json`, `pnpm-lock.yaml`, `Cargo.lock`, e.g. rewritten by `uv sync`), they are copied to `aside/` and restored before the pull; if `uv sync` dirties `uv.lock` again after it, update says "uv.lock is stale on main: needs a lock PR".
 - **One set of rules** (RULES.md) every project follows, and memory in the repo (CLAUDE.md, `docs/decisions/`).
@@ -52,6 +52,7 @@ hyperbeam itself in `~/projects/hyperbeam`, on branches, like any project.
 | `hyperbeam NAME update` (also `install`, `test`, `version`, `help`, `restart`) | the same verbs for every project |
 | `kk` (`hyperbeam info`) | a project's URLs: services, ports, Tailscale, open PRs |
 | `hyperbeam lab run --why TEXT -- COMMAND` | run anything test-like in the lab |
+| `hyperbeam lab prune [--days N] [--dry-run] [--caches]` | remove old lab copies (and old caches) |
 | `hyperbeam tool recall search QUERY` | search old conversations, notes and dictation |
 | `hyperbeam night add TEXT` | put an item on the manager's night list |
 | `hyperbeam new NAME --cli`, `--web` (Node) or `--py-web` (Python with a page); `--github private\|public` | a new project that already has the verbs; the web kinds also get a port, a service and the commands in the manifest, so dashbeam lists them; `--github` creates skillkraftz/NAME and pushes main (no flag: the command is printed) |

@@ -576,6 +576,105 @@ def lab_ensure_shims():
             subprocess.run(lab_sudo("sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1" && chmod 755 "$1"', "_", f), input=body.encode(), capture_output=True)
 
 
+# ---------- lab prune: synced copies nobody used for N days, and old cache files ----------
+LAB_PRUNE_DAYS, LAB_PRUNE_AUTO_DAYS, LAB_PRUNE_AUTO_PERCENT, LAB_CACHE_DAYS = 3, 1, 70, 14
+
+
+def lab_copy_last_use(name, mtime, log):
+    """When a synced copy was last used: the later of its newest run in the run log and the folder's own mtime (epoch seconds)."""
+    return max(mtime, log.get(name, 0))
+
+
+def lab_prune_pick(copies, keep, active, now, days):
+    """The copies to remove: [(name, kb, last use epoch)] unused for `days` days, not a base copy (name in `keep`), no active run (`active` names). -> the same tuples, oldest first."""
+    return sorted((c for c in copies if c[0] not in keep and c[0] not in active and now - c[2] >= days * 86400), key=lambda c: c[2])
+
+
+def lab_prune_keep():
+    """Base copies that are never pruned: the manifests' project names, hyperbeam itself and the tools' copy."""
+    return {f.stem for f in MANIFESTS.glob("*.toml")} | {"hyperbeam", "hyperbeam-tools"}
+
+
+def lab_run_log_last():
+    """{copy name: epoch of its last logged run}."""
+    last = {}
+    for r in read_lab_runs():
+        try:
+            last[r["project"]] = time.mktime(time.strptime(r["time"], "%Y-%m-%dT%H:%M:%S"))
+        except (KeyError, ValueError):
+            pass
+    return last
+
+
+def lab_copies():
+    """The synced copies in /srv/hblab/projects: [(name, kb, mtime)] (read as hblab, the folder is his)."""
+    sh = f'cd {LAB_HOME}/projects 2>/dev/null || exit 0; for d in *; do [ -d "$d" ] && printf "%s\\t%s\\t%s\\n" "$d" "$(du -sk -- "$d" | cut -f1)" "$(stat -c %Y -- "$d")"; done'
+    r = subprocess.run(lab_sudo("sh", "-c", sh), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    out = []
+    for l in r.stdout.splitlines():
+        f = l.split("\t")
+        if len(f) == 3 and f[1].isdigit() and f[2].isdigit():
+            out.append((f[0], int(f[1]), int(f[2])))
+    return out
+
+
+def fmt_kb(kb):
+    return f"{kb / 2**20:.1f} GB" if kb >= 2**20 else f"{kb / 1024:.0f} MB"
+
+
+def lab_prune(days=LAB_PRUNE_DAYS, dry=False, caches=False, say=print, extra_keep=()):
+    """Remove the lab's synced copies unused for `days` days (see lab_prune_pick); with `caches` also old cache files. Prints each removal. -> kb freed (copies only)."""
+    log, active = lab_run_log_last(), {r["project"] for r in lab_runs()} | set(extra_keep)
+    copies = [(n, kb, lab_copy_last_use(n, mt, log)) for n, kb, mt in lab_copies()]
+    # a run's project name is the copy's name, except for path dependencies (their own folder name): both are protected by name
+    pick = lab_prune_pick(copies, lab_prune_keep(), active, time.time(), days)
+    freed = 0
+    for n, kb, last in pick:
+        say(f"{'would remove' if dry else 'removed'} {n}  {fmt_kb(kb)}  (last used {fmt_age(time.time() - last)} ago)")
+        if not dry and re.fullmatch(r"[A-Za-z0-9._-]+", n) and n not in (".", ".."):
+            subprocess.run(lab_sudo("rm", "-rf", "--", f"{LAB_HOME}/projects/{n}"), stdin=subprocess.DEVNULL, capture_output=True)
+        freed += kb
+    if pick:
+        say(f"{'would free' if dry else 'freed'} {fmt_kb(freed)} in {len(pick)} copies")
+    if caches:
+        freed += lab_prune_caches(dry, say)
+    return freed
+
+
+def lab_prune_caches(dry, say):
+    """uv cache prune, plus the playwright browsers (a whole browser folder only when no file in it was read for LAB_CACHE_DAYS days), pnpm and npm files not read for that long."""
+    c, d = f"{LAB_HOME}/cache", LAB_CACHE_DAYS
+    du = subprocess.run(lab_sudo("sh", "-c", f"cd {c} 2>/dev/null && du -sh uv playwright pnpm-store npm 2>/dev/null"), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    say("caches before: " + ", ".join(f"{l.split(chr(9))[1]} {l.split(chr(9))[0]}" for l in du.stdout.splitlines() if "\t" in l))
+    if dry:
+        say(f"(dry run: would run `uv cache prune` and remove cache files not read for {d} days)")
+        return 0
+    env = ["env", "-i", f"HOME={LAB_HOME}", f"UV_CACHE_DIR={c}/uv", "PATH=/usr/local/bin:/usr/bin:/bin:" + f"{LAB_HOME}/.local/bin"]
+    r = subprocess.run(lab_sudo(*env, "uv", "cache", "prune"), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    say("uv cache prune: " + ((r.stdout + r.stderr).strip().splitlines() or ["done"])[-1])
+    sh = (f'cd {c} 2>/dev/null || exit 0; '
+          f'for e in playwright/*; do [ -e "$e" ] && [ -z "$(find "$e" -type f -atime -{d} -print -quit)" ] && rm -rf -- "$e" && echo "removed $e"; done; '
+          f'find pnpm-store npm -type f -atime +{d} -delete 2>/dev/null; find pnpm-store npm -mindepth 1 -type d -empty -delete 2>/dev/null; true')
+    r = subprocess.run(lab_sudo("sh", "-c", sh), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    for l in r.stdout.splitlines():
+        say(l)
+    du = subprocess.run(lab_sudo("sh", "-c", f"cd {c} 2>/dev/null && du -sh uv playwright pnpm-store npm 2>/dev/null"), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    say("caches after: " + ", ".join(f"{l.split(chr(9))[1]} {l.split(chr(9))[0]}" for l in du.stdout.splitlines() if "\t" in l))
+    return 0
+
+
+def lab_auto_prune(keep_name=None):
+    """At the start of `lab run`: when the lab disk is over LAB_PRUNE_AUTO_PERCENT full, remove copies unused for a day. Quiet unless it removes something."""
+    try:
+        u = shutil.disk_usage(LAB_HOME)
+        if u.used * 100 < u.total * LAB_PRUNE_AUTO_PERCENT:
+            return 0
+        return lab_prune(LAB_PRUNE_AUTO_DAYS, say=lambda m: print(f"(lab: disk {u.used * 100 // u.total}% full, pruning: {m})", file=sys.stderr), extra_keep=[keep_name] if keep_name else [])
+    except Exception as e:                      # housekeeping must never stop a run
+        print(f"(lab: auto prune failed: {e})", file=sys.stderr)
+        return 0
+
+
 def cmd_lab(a):
     """hyperbeam lab run|reset|status. The code goes in as a copy; everything runs as hblab (it can't signal the user's processes)."""
     if a.action == "log":
@@ -604,6 +703,12 @@ def cmd_lab(a):
             print(f"  {r['project']:<16} {fmt_age(time.time() - r.get('start', time.time())):>8}  {r.get('why') or '(no why)'}  | {r.get('command', '')[:60]}  [{r['id']}]")
         ps = subprocess.run(["ps", "-u", LAB_USER, "-o", "pid,etime,args"], capture_output=True, text=True).stdout.strip()
         print("processes:\n" + (ps if len(ps.splitlines()) > 1 else "  none"))
+        return 0
+    if a.action == "prune":
+        before = shutil.disk_usage(LAB_HOME)
+        lab_prune(a.days, a.dry_run, a.caches)
+        after = shutil.disk_usage(LAB_HOME)
+        print(f"disk: {before.used / 2**30:.1f} -> {after.used / 2**30:.1f} of {after.total / 2**30:.1f} GB used" + (" (dry run, nothing removed)" if a.dry_run else ""))
         return 0
     if a.action == "stop":
         name = a.project or lab_caller_project()
@@ -664,6 +769,8 @@ def cmd_lab(a):
         return 2
     name = re.sub(r"[^A-Za-z0-9._-]", "_", a.name or lab_copy_name(src))
     dest = f"{LAB_HOME}/projects/{name}"
+    if a.name and a.name not in lab_prune_keep() and a.name != lab_copy_name(src):
+        print(f"(lab: --name {a.name} makes a copy of its own, which stays on the lab disk until `hyperbeam lab prune`. Leave --name out: {lab_copy_name(src)} is reused on every run.)", file=sys.stderr)
     subprocess.run(lab_sudo("sh", "-c", 'mkdir -p -m700 "$1/rt" "$1/tmux" "$1/tmp" "$1/cache" && if [ -n "$3" ]; then rm -rf -- "$2"; fi; mkdir -p -m750 "$2"',
                             "_", str(LAB_HOME), dest, "fresh" if a.fresh else ""), check=True, stdin=subprocess.DEVNULL)
     if subprocess.run(lab_sudo("test", "-x", f"{LAB_TOOLS}/node_modules/.bin/pnpm"), stdin=subprocess.DEVNULL).returncode:      # once: pnpm for the lab
@@ -697,6 +804,7 @@ def cmd_lab(a):
     if (TOOLS_SRC).is_dir():                   # tools/ goes in with every run: `hyperbeam tool NAME` (or $HB_TOOLS/NAME/NAME) works in the lab
         subprocess.run(["rsync", "-a", "--delete", "-e", str(HERE / "lab/sudo-hblab"), f"{TOOLS_SRC}/", f"lab:{LAB_HOME}/tools/"], capture_output=True, stdin=subprocess.DEVNULL)
     lab_reap(lambda m: print(m, file=sys.stderr))
+    lab_auto_prune(name)
     cache = f"{LAB_HOME}/cache"
     rid = uuid.uuid4().hex[:8]
     env = {"HOME": str(LAB_HOME), "USER": LAB_USER, "LOGNAME": LAB_USER, "PATH": f"{LAB_TOOLS}/node_modules/.bin:{LAB_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin",
