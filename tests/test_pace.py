@@ -101,11 +101,14 @@ class Pace(unittest.TestCase):
     def test_repeat_rule(self):
         _, st = self.run_pace(self.wk(20, 0.5))
         self.assertEqual(len(self.pasted), 1)
-        t = NOW + 44 * 60
-        self.run_pace(self.wk(20, 0.5, t=t), st, now=t)
+        # Use fixed resets_at to test repeat timing rule specifically
+        fixed_resets = NOW + (1 - 0.5) * 7 * 86400  # same resets as first run
+        t = NOW + 5 * 3600 + 59 * 60
+        data = {"at": t - 60, "seven_day": {"used_percentage": 20, "resets_at": fixed_resets}, "five_hour": {"used_percentage": 10, "resets_at": t + 200 * 60}}
+        self.run_pace(data, st, now=t)
         self.assertEqual(self.pasted, [])
-        t = NOW + 45 * 60
-        self.run_pace(self.wk(20, 0.5, t=t), st, now=t)
+        t = NOW + 6 * 3600
+        self.run_pace(data, st, now=t)
         self.assertEqual(len(self.pasted), 1)
 
     def test_busy_pane_does_not_record(self):
@@ -140,6 +143,40 @@ class Pace(unittest.TestCase):
             with mock.patch.object(hb, "MANAGER_DIR", Path(d)), mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: {"ask": {"ask_first": True}}):
                 self.run_pace(self.wk(35, 0.5))
                 self.assertIn("Backlog empty: add to ~/manager/backlog.md.", self.pasted[0])
+
+    def test_spare_jump(self):
+        resets = NOW + 0.5 * 7 * 86400
+        def at(used, t):
+            return {"at": t - 60, "seven_day": {"used_percentage": used, "resets_at": resets}, "five_hour": {"used_percentage": 10, "resets_at": t + 200 * 60}}
+        _, st = self.run_pace(at(35, NOW))                           # spare 15 -> first nudge
+        self.assertEqual(len(self.pasted), 1)
+        t = NOW + 10 * 60
+        st.pop("seen")                                               # pace never trusts a lower used% in the same window; a real jump comes from a window rolling over
+        self.run_pace(at(30, t), st, now=t)                         # spare ~20: +5 over the last nudge
+        self.assertEqual(len(self.pasted), 1)
+        t += 10 * 60
+        st.pop("seen")
+        self.run_pace(at(26, t), st, now=t)                          # spare ~24: only +4 over the nudge at 20
+        self.assertEqual(self.pasted, [])
+
+    def test_reset_changed(self):
+        _, st = self.run_pace(self.wk(35, 0.5))
+        self.assertEqual(len(self.pasted), 1)
+        t = NOW + 10 * 60
+        data = {"at": t - 60, "seven_day": {"used_percentage": 35, "resets_at": NOW + 4 * 86400}, "five_hour": {"used_percentage": 10, "resets_at": t + 200 * 60}}
+        self.run_pace(data, st, now=t)                               # a new week: nudge even without a jump
+        self.assertEqual(len(self.pasted), 1)
+        self.run_pace(data, st, now=t + 60)                          # same again: quiet
+        self.assertEqual(self.pasted, [])
+
+    def test_backlog_items_are_shortened(self):
+        long = "alpha: " + "x" * 80
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "backlog.md").write_text(f"- [ ] {long}\n")
+            with mock.patch.object(hb, "MANAGER_DIR", Path(d)), mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: {"alpha": {}}):
+                self.run_pace(self.wk(35, 0.5))
+                # Item is 86 chars, shortened to 69 + "…" = 70 chars, so 62 x's after "alpha: "
+                self.assertIn("backlog items (~/manager/backlog.md): alpha: " + "x" * 62 + "…, then read-only audits", self.pasted[0])
 
     def test_week_over(self):
         _, st = self.run_pace(self.wk(72, 0.5))                      # line 50
