@@ -46,5 +46,17 @@ class Prune(unittest.TestCase):
         self.assertTrue(out[0].startswith("would remove stage-x"))
 
 
+class CachePrune(unittest.TestCase):
+    def test_uv_cache_prune_runs_in_lab_home(self):
+        calls = []
+        with mock.patch.object(hb, "lab_sudo", side_effect=lambda *a: list(a)), \
+             mock.patch.object(hb.subprocess, "run", side_effect=lambda cmd, **k: calls.append(cmd) or mock.Mock(stdout="", stderr="")):
+            hb.lab_prune_caches(False, lambda m: None)
+        prune_call = next(c for c in calls if "prune" in c)
+        self.assertEqual(prune_call[:3], ["sh", "-c", prune_call[2]])
+        self.assertIn("cd", prune_call[2])
+        self.assertIn(str(hb.LAB_HOME), prune_call)
+
+
 if __name__ == "__main__":
     unittest.main()

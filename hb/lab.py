@@ -650,7 +650,7 @@ def lab_prune_caches(dry, say):
         say(f"(dry run: would run `uv cache prune` and remove cache files not read for {d} days)")
         return 0
     env = ["env", "-i", f"HOME={LAB_HOME}", f"UV_CACHE_DIR={c}/uv", "PATH=/usr/local/bin:/usr/bin:/bin:" + f"{LAB_HOME}/.local/bin"]
-    r = subprocess.run(lab_sudo(*env, "uv", "cache", "prune"), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    r = subprocess.run(lab_sudo("sh", "-c", 'cd "$1" && shift && exec "$@"', "_", str(LAB_HOME), *env, "uv", "cache", "prune"), capture_output=True, text=True, stdin=subprocess.DEVNULL)
     say("uv cache prune: " + ((r.stdout + r.stderr).strip().splitlines() or ["done"])[-1])
     sh = (f'cd {c} 2>/dev/null || exit 0; '
           f'for e in playwright/*; do [ -e "$e" ] && [ -z "$(find "$e" -type f -atime -{d} -print -quit)" ] && rm -rf -- "$e" && echo "removed $e"; done; '
