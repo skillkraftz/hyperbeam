@@ -2,7 +2,8 @@
 # week is 5+ points under its line (elapsed share of the week since the reset; pull work forward), and warns (manager pane + one dashbeam message a day) when it is 10+ over. No imports of its own.
 PACE_UNIT = "hyperbeam-pace"
 PACE_STALE = 2 * 3600          # rate-limits.json older than this: do nothing
-PACE_REPEAT = 45 * 60          # no second spare nudge sooner than this
+PACE_REPEAT = 6 * 3600         # no second spare nudge sooner than this
+PACE_SPARE_JUMP = 5            # a nudge again once the week is 5 points further under its line
 PACE_SPARE_MIN = 5             # points under the weekly line that make a spare nudge
 PACE_LAST_HOURS = 48           # in the last 48 h before the weekly reset any spare is "use it"
 PACE_FIVE_FULL = 95            # a 5-hour window this full is about to block: no nudge
@@ -258,6 +259,7 @@ def pace_decide(rl, now, st, ppw=None, measured=False):
     elif pace_spare_wanted(five, week, st, now):
         un = pace_unaudited(now)
         bl = pace_backlog()
+        bl = [s if len(s) <= 70 else s[:69] + "…" for s in bl]
         night = pace_night_open()
         head = (f"[pace] week {round(week['used'])}% used, line {round(week['line'])}%: ~{round(week['spare'])} points spare ≈ {week['spare'] / ppw:.0f} full windows{f' (measured {ppw:.1f} points per window)' if measured else ''}"
                 f"{' (reset in under 48 h)' if week['last'] else ''}; reset {pace_when(week['resets'])}.")
@@ -316,13 +318,21 @@ def pace_backlog(n=3):
 
 
 def pace_spare_wanted(five, week, st, now):
-    """Is a spare nudge due: the week 5+ points under its line (or spare in the last 48 h), the 5-hour window not nearly full, and 45 min since the last nudge?"""
+    """Is a spare nudge due: the week 5+ points under its line (or spare in the last 48 h), the 5-hour window not nearly full, and the repeat/jump rule?"""
     if not week or week["over"] or not (week["spare"] >= PACE_SPARE_MIN or (week["last"] and week["spare"] > 0)):
         return False
     if five and five["used"] >= PACE_FIVE_FULL:
         return False
     last = st.get("spare_info")
-    return not last or now - last[0] >= PACE_REPEAT
+    if not last:
+        return True
+    if now - last[0] >= PACE_REPEAT:
+        return True
+    if len(last) >= 6:
+        diff = week["spare"] - last[4]
+        resets_changed = week["resets"] != last[5]
+        return diff >= PACE_SPARE_JUMP or resets_changed
+    return False
 
 
 def pace_say_default(text):
@@ -399,7 +409,7 @@ def pace_run(dry=False, now=None, rl=None, state=None, paste=None, say=pace_say_
             continue
         st[kind] = key
         if kind == "spare":
-            st["spare_info"] = [now, five["used"], five["left"], five["resets"]]
+            st["spare_info"] = [now, five["used"], five["left"], five["resets"], week["spare"], week["resets"]]
         if kind == "week":
             pace_say_week(text, key, st, say)
         listen_log(f"pace: sent {kind}")
