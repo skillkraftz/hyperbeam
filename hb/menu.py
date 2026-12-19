@@ -542,7 +542,7 @@ class Menu(App):
         changed = False
         for p in self.projects:
             now = sanitize(p["name"]) in run_set
-            w = worker_sess(p["name"]) in run_set
+            w = has_worker(p["name"], run_set)
             changed |= now != p["running"] or w != p.get("worker", False)
             p["running"], p["worker"] = now, w
         if changed:
@@ -798,7 +798,7 @@ class Menu(App):
                     left[n] = "not clean"
                 elif n in offered:
                     left[n] = "a worker was approved"
-                elif session_exists(worker_sess(n)):
+                elif running_workers(n):
                     left[n] = "its worker is open"
                 elif claude_state(n)[0] in ("working", "waiting"):
                     left[n] = "Claude " + ("is working" if claude_state(n)[0] == "working" else "waits for you")

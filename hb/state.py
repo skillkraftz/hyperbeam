@@ -232,7 +232,7 @@ def build_projects():
         r["manifest"] = m is not None
         r["port"] = m.get("port") if m else None
         r["running"] = sanitize(r["name"]) in run_set
-        r["worker"] = worker_sess(r["name"]) in run_set
+        r["worker"] = has_worker(r["name"], run_set)
         r["opened"] = opened.get(r["name"], 0)
     rows.append(dict(name=MENU, path=MANAGER_DIR, git=True, remote="", owner="manager", dirty=False, manifest=False, port=None,
                      running=MENU in run_set, opened=opened.get(MENU, 0)))      # the manager: the first row, not a project in ~/projects
