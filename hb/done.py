@@ -36,9 +36,9 @@ def done_project_findings(name, path):
             out += [f"open PR #{x['number']} \"{x['title']}\" (branch {x['headRefName']})" for x in (json.loads(text) if rc == 0 else [])]
         except (ValueError, KeyError, TypeError):
             pass
-    if session_exists(worker_sess(name)):
-        st, detail, _ = worker_state(name)
-        out.append(f"the worker session claude-{name} is still open (state: {st}{': ' + detail if detail else ''}); read its report, then close it")
+    for spec in running_workers(name):
+        st, detail, _ = worker_state(spec)
+        out.append(f"the worker session {worker_sess(spec)} is still open (state: {st}{': ' + detail if detail else ''}); read its report, then close it")
     wt, br, cur = [], {}, None
     for l in git_out(path, "worktree", "list", "--porcelain").splitlines():
         if l.startswith("worktree "):

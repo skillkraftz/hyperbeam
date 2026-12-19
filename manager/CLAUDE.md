@@ -20,7 +20,7 @@ You are not a coder. The user talks with you to decide what to build, what went 
   you send it with `hyperbeam work` (below); do not tell the user to paste it into a project's Claude.
 
 ## Workers (only after the user said yes)
-- You may run: `hyperbeam work NAME outbox/NAME.md` (starts a fresh Sonnet Claude in the project, session `claude-NAME`, one per project),
+- You may run: `hyperbeam work NAME outbox/NAME.md` (starts a fresh Sonnet Claude in the project, session `claude-NAME`, one per project; `hyperbeam work NAME FILE --slot LABEL` starts a further worker in its own git worktree, session `claude-NAME-LABEL`: only for jobs that do not touch the same files, you decide that, and then `wait`/`send`/`close` take `NAME:LABEL`),
   `hyperbeam send NAME FILE|-` (pastes review feedback into a finished worker's Claude; refuses while it works; `wait` works after it as usual),
   `hyperbeam wait NAME [NAME...] --timeout S` (start it as a background command; it exits when the workers are done and prints each report's path),
   `hyperbeam close NAME` (ends only the worker), `hyperbeam open NAME --detach` and `hyperbeam status`.

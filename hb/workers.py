@@ -1,26 +1,75 @@
 # hyperbeam, part 'workers': workers: work / wait / close / status. Runs in the namespace of the `hyperbeam` script (see its loader): no imports of its own.
 # ---------- workers: Claude sessions the manager starts for a project (`hyperbeam work|wait|close`) ----------
-def worker_sess(name):
-    """The tmux session of a project's worker: claude-NAME. Not a project, never listed as one."""
-    return f"claude-{sanitize(name)}"
+def split_slot(spec):
+    """'NAME' -> (NAME, ''), 'NAME:LABEL' -> (NAME, LABEL): a worker is NAME (the default slot) or NAME:LABEL (a further worker of the same project)."""
+    name, _, label = str(spec).partition(":")
+    return name, label
 
 
-def worker_dir(name):
+def check_label(label):
+    """A slot label is lowercase letters, digits and dashes (it ends up in a session, a folder, a branch and a file name). Exits with a message otherwise."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", label or ""):
+        sys.exit(f"hyperbeam: slot label {label!r}: use lowercase letters, digits and dashes (e.g. NAME:docs)")
+    return label
+
+
+def worker_sess(spec):
+    """The tmux session of a worker: claude-NAME, or claude-NAME-LABEL for a slot. Not a project, never listed as one."""
+    name, label = split_slot(spec)
+    return f"claude-{sanitize(name)}" + (f"-{label}" if label else "")
+
+
+def worker_state_dir(spec):
+    """<project data>/worker, or worker-LABEL for a slot (not created)."""
+    name, label = split_slot(spec)
+    return project_dir(name) / ("worker" + (f"-{label}" if label else ""))
+
+
+def worker_dir(spec):
     """The worker's own state folder (the hooks' `claude` state file, started.json): apart from the project's, so a worker never changes the user's dot."""
-    d = project_dir(name) / "worker"
+    d = worker_state_dir(spec)
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def reports_dir(name):
-    return project_dir(name) / "reports"
+def reports_dir(spec):
+    return project_dir(split_slot(spec)[0]) / "reports"
 
 
-def worker_prompt_text(prompt_file, findings):
-    """What the worker's Claude starts from: the start-check problems (if any), WORKER.md, then the manager's prompt."""
+def slot_worktree(spec):
+    """Where a slot's git worktree goes: ~/.cache/hyperbeam-work/NAME-LABEL."""
+    name, label = split_slot(spec)
+    return WORK_ROOT / f"{sanitize(name)}-{label}"
+
+
+def running_slots(name):
+    """The labels of the project's slot workers whose tmux session runs (the default worker is not a slot)."""
+    try:
+        labels = [d.name[len("worker-"):] for d in project_dir(name).glob("worker-*") if d.is_dir()]
+    except OSError:
+        return []
+    return sorted(l for l in labels if l and session_exists(worker_sess(f"{name}:{l}")))
+
+
+def has_worker(name, run_set):
+    """True when the project's default worker or any slot worker runs (run_set: the running tmux sessions)."""
+    w = worker_sess(name)
+    return w in run_set or (any(s.startswith(w + "-") for s in run_set) and bool(running_slots(name)))
+
+
+def running_workers(name):
+    """Specs of the project's running workers: NAME when its default worker runs, then NAME:LABEL for each slot."""
+    return ([name] if session_exists(worker_sess(name)) else []) + [f"{name}:{l}" for l in running_slots(name)]
+
+
+SHARED_LINE = "You share the project with other workers in other worktrees; stay inside the files your task names, rebase on origin/main before the PR."
+
+
+def worker_prompt_text(prompt_file, findings, extra=""):
+    """What the worker's Claude starts from: the start-check problems (if any), WORKER.md, `extra` (the slot lines), then the manager's prompt."""
     top = ("The start check found problems in this project. Look at them first, and say in your final message what you did about them:\n"
            + "\n".join(f"- {f}" for f in findings) + "\n\n---\n\n") if findings else ""
-    return top + (HERE / "WORKER.md").read_text().rstrip() + "\n\n---\n\n" + Path(prompt_file).read_text()
+    return top + (HERE / "WORKER.md").read_text().rstrip() + "\n\n---\n\n" + (extra.rstrip() + "\n\n---\n\n" if extra else "") + Path(prompt_file).read_text()
 
 
 WAIT_POLL = 2             # seconds between looks at the workers' state files
@@ -105,7 +154,7 @@ def background_idle(name):
     that ends), and such a run writes to a file, not the pane: so work is judged by the processes. Working: a pane that changed within BG_PANE_BUSY seconds, or any
     non-listening process whose CPU ticks grew within BG_IDLE seconds. Done: none left, or only listeners and processes without CPU for BG_IDLE seconds.
     The clock is in worker/bgstate.json (worker_state is polled by separate processes)."""
-    f = project_dir(name) / "worker" / "bgstate.json"
+    f = worker_state_dir(name) / "bgstate.json"
     now = time.time()
     try:
         d = json.loads(f.read_text())
@@ -129,11 +178,11 @@ def background_idle(name):
 def worker_state(name):
     """('working'|'finished'|'blocked'|'ended'|'dead'|'none', detail, started.json) from the worker's hook state file and its session."""
     try:
-        rec = json.loads((project_dir(name) / "worker" / "started.json").read_text())
+        rec = json.loads((worker_state_dir(name) / "started.json").read_text())
     except (OSError, ValueError):
         return "none", "", {}
     try:
-        txt = (project_dir(name) / "worker" / "claude").read_text().strip()
+        txt = (worker_state_dir(name) / "claude").read_text().strip()
     except OSError:
         txt = ""
     if txt.startswith("waiting finished responding"):
@@ -143,7 +192,7 @@ def worker_state(name):
             return "working", "Claude is still working (esc to interrupt on screen)", rec
         n = background_count(name)
         if not n:
-            (project_dir(name) / "worker" / "bgstate.json").unlink(missing_ok=True)
+            (worker_state_dir(name) / "bgstate.json").unlink(missing_ok=True)
             return "finished", "", rec
         if background_idle(name):                         # a server left running: the turn ended and nothing happens any more
             return "finished", f"done ({n} background shell(s) still running)", rec
@@ -157,55 +206,110 @@ def worker_state(name):
     return "working", "", rec
 
 
-def newest_report(name, since=0):
+def report_slot(f):
+    """The slot label in a report's file name (`<time>-<slug>@LABEL.md`), '' for the default worker's."""
+    stem = Path(f).stem
+    return stem.partition("@")[2]
+
+
+def newest_report(spec, since=0):
+    """The newest report of this worker (a slot's carry @LABEL in their name; the default worker's do not) written at or after `since`."""
+    label = split_slot(spec)[1]
     try:
-        fs = [f for f in reports_dir(name).glob("*.md") if f.stat().st_mtime >= since]
+        fs = [f for f in reports_dir(spec).glob("*.md") if f.stat().st_mtime >= since and report_slot(f) == label]
         return max(fs, key=lambda f: f.stat().st_mtime, default=None)
     except OSError:
         return None
 
 
+def add_slot_worktree(path, spec):
+    """git fetch, then a new worktree of the project at ~/.cache/hyperbeam-work/NAME-LABEL on a new branch NAME-LABEL (-2, -3... when that name is taken) from origin/main.
+    -> (dir, branch). Exits when the folder exists or git fails."""
+    wt = slot_worktree(spec)
+    if wt.exists():
+        sys.exit(f"hyperbeam work: {wt} exists already (a worktree of an earlier {spec} worker?). `git worktree list` in the project shows it; remove it with `git worktree remove {wt}` once it is committed and pushed.")
+    _g(path, "fetch", "-q", "origin")
+    base = f"{sanitize(split_slot(spec)[0])}-{split_slot(spec)[1]}"
+    branch, n = base, 1
+    while _g(path, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")[0] == 0 or _g(path, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}")[0] == 0:
+        n += 1
+        branch = f"{base}-{n}"
+    start = "origin/HEAD" if _g(path, "rev-parse", "--verify", "-q", "origin/main")[0] != 0 else "origin/main"
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    r = _g(path, "worktree", "add", str(wt), "-b", branch, start)
+    if r[0] != 0:
+        sys.exit(f"hyperbeam work: git worktree add failed: {r[2] or r[1]}")
+    return wt, branch
+
+
 def cmd_work(a):
-    """hyperbeam work NAME PROMPT_FILE [--model M]: make sure the user's session NAME runs, then start the worker `claude-NAME`: a fresh Claude (no plan mode) in the project's
-    folder, with WORKER.md and the prompt. Asks nothing: start-check problems go to the top of the worker's prompt. One worker per project."""
-    name = a.name
+    """hyperbeam work NAME[:LABEL] PROMPT_FILE [--slot LABEL] [--model M]: make sure the user's session NAME runs, then start the worker `claude-NAME` (with a slot: `claude-NAME-LABEL`):
+    a fresh Claude (no plan mode) with WORKER.md and the prompt, in the project's folder, or for a slot in its own git worktree (new branch from origin/main under
+    ~/.cache/hyperbeam-work/NAME-LABEL) so two workers never edit one checkout. Asks nothing: start-check problems go to the top of the worker's prompt.
+    One worker per slot."""
+    name, label = split_slot(a.name)
+    if getattr(a, "slot", None):
+        if label and label != a.slot:
+            sys.exit(f"hyperbeam work: {a.name} and --slot {a.slot} disagree")
+        label = a.slot
+    if label:
+        check_label(label)
+    spec = f"{name}:{label}" if label else name
     if not project_exists(name) or sanitize(name) == MENU:
         sys.exit(f"hyperbeam work: no project called {name} (try `hyperbeam scan`)")
     pf = Path(a.prompt_file).expanduser()
     if not pf.is_file():
         sys.exit(f"hyperbeam work: {pf} is not a file")
-    sess, wsess = sanitize(name), worker_sess(name)
+    sess, wsess = sanitize(name), worker_sess(spec)
     if session_exists(wsess):
-        sys.exit(f"hyperbeam work: {name} already has a worker ({wsess}): one worker per project, because it edits the folder the services run from. "
-                 f"`hyperbeam wait {name}` waits for it, `hyperbeam close {name}` ends it.")
+        sys.exit(f"hyperbeam work: {spec} already has a worker ({wsess}): one worker per slot" + ("" if label else "; start a further one with --slot LABEL, which works in its own worktree") + ". "
+                 f"`hyperbeam wait {spec}` waits for it, `hyperbeam close {spec}` ends it.")
     man = load_manifests().get(name)
     path = known_path(name)
     if not path.is_dir():
         sys.exit(f"hyperbeam work: {path} does not exist")
+    if label and not (Path(path) / ".git").exists():
+        sys.exit(f"hyperbeam work: {name} is not a git repository: a slot needs its own worktree")
     findings, notes = start_check(name, path)
     trust_folder(path)
+    before = work_worktrees(path) if (Path(path) / ".git").exists() else []
+    wt, branch, cwd, extra = None, None, path, ""
+    if label:
+        wt, branch = add_slot_worktree(path, spec)
+        cwd = wt
+        trust_folder(wt)
+        extra = (f"You are the worker `{spec}`: your worktree {wt} is already made, on the new branch {branch} (from origin/main). Work and commit there, do not make another worktree; "
+                 f"open the PR from {branch}. Background commands: `hyperbeam bg {spec} -- COMMAND...`.\n{SHARED_LINE}")
+    elif running_slots(name):
+        extra = SHARED_LINE
     if not session_exists(sess):
         os.environ["HB_STARTED_BY"] = "worker"             # the services this starts are the worker's: `close` stops them
         start_session(name, man, print, path=path, restore=load_layout(name), findings=findings, notes=notes)
         touch_opened(name)
     if not wait_for_claude(CLAUDE_FIND_WAIT):
         sys.exit("hyperbeam work: the `claude` command is not found on PATH (Claude Code may be updating itself); the worker was not started. Try again in a minute.")
-    wd = worker_dir(name)
+    wd = worker_dir(spec)
     (wd / "session_id").unlink(missing_ok=True)
     (wd / "claude").write_text("working\n")             # a stale state of an earlier worker must not look like "finished"
     task = next((l.lstrip("# ").strip() for l in pf.read_text().splitlines() if l.strip()), "worker task")
-    (wd / "started.json").write_text(json.dumps({"time": time.time(), "worktrees": work_worktrees(path), "head": git_out(path, "rev-parse", "HEAD"), "refs": git_refs(path), "task": task, "prompt": str(pf), "path": str(path)}))
-    prompt = write_prompt(sess, worker_prompt_text(pf, findings), plan=False)
-    envargs = project_envargs(name, man, path, {"HB_WORKER": "1", "HB_STATE": str(wd), "HB_REPORTS": str(reports_dir(name))})
-    pane = new_pane(["new-session", "-d", "-s", wsess, "-n", "claude", "-x", "200", "-y", "50", "-c", str(path), *envargs])
+    (wd / "started.json").write_text(json.dumps({"time": time.time(), "worktrees": before, "head": git_out(path, "rev-parse", "HEAD"), "refs": git_refs(path), "task": task, "prompt": str(pf),
+                                                 "path": str(cwd), "slot": label, "worktree": str(wt) if wt else "", "branch": branch or ""}))
+    prompt = write_prompt(sess + (f"-{label}" if label else ""), worker_prompt_text(pf, findings, extra), plan=False)
+    env = {"HB_WORKER": "1", "HB_STATE": str(wd), "HB_REPORTS": str(reports_dir(spec))}
+    if label:
+        env["HB_SLOT"] = label
+    envargs = project_envargs(name, man, path, env)
+    pane = new_pane(["new-session", "-d", "-s", wsess, "-n", "claude", "-x", "200", "-y", "50", "-c", str(cwd), *envargs])
     tmux("set-option", "-t", f"={wsess}", "detach-on-destroy", "off", check=False)
     if not launch_claude(pane, f'{claude_base(model=getattr(a, "model", None))}{worker_flags()} "$(cat {shlex.quote(str(prompt))})"'):
         tail = pane_tail(pane)
         tmux("kill-session", "-t", f"={wsess}", check=False)
         shutil.rmtree(wd, ignore_errors=True)               # not started: nothing may say "working"
+        if wt:
+            _g(path, "worktree", "remove", str(wt))         # the empty worktree made for it (no --force: nothing is in it)
         sys.exit(f"hyperbeam work: Claude did not start in {wsess} (the pane fell back to the shell, twice); the worker was not started. Last lines of the pane:\n{tail}")
-    print(f"{name}: worker started in the tmux session {wsess} ({len(findings)} start-check problems added to its prompt)."
-          f" `hyperbeam wait {name}` waits for it; the report goes to {reports_dir(name)}/")
+    print(f"{spec}: worker started in the tmux session {wsess} ({len(findings)} start-check problems added to its prompt)"
+          + (f"; worktree {wt}, branch {branch}" if wt else "") + f". `hyperbeam wait {spec}` waits for it; the report goes to {reports_dir(spec)}/")
     return 0
 
 
@@ -240,7 +344,7 @@ def cmd_wait(a):
             if st == "finished" and not rep:
                 code = max(code, 2)                         # the report write failed, or never ran: the manager must look
                 try:
-                    tp = (project_dir(n) / "worker" / "transcript").read_text().strip()
+                    tp = (worker_state_dir(n) / "transcript").read_text().strip()
                 except OSError:
                     tp = ""
                 print(f"{n}: no report appeared {REPORT_GRACE:.0f} s after the worker finished. Last lines of the pane:\n{pane_tail(f'={worker_sess(n)}:', 15)}\ntranscript: {tp or '(unknown)'}", flush=True)
@@ -343,7 +447,7 @@ def cmd_bg(a):
     cmd = [c for i, c in enumerate(a.cmd) if not (i == 0 and c == "--")]
     if not cmd:
         sys.exit("usage: hyperbeam bg NAME -- COMMAND...   (e.g. hyperbeam bg jambeam -- uv run jambeam --port 3951)")
-    if not project_exists(a.name):
+    if not project_exists(split_slot(a.name)[0]):
         sys.exit(f"hyperbeam bg: no project called {a.name} (try `hyperbeam scan`)")
     wd = worker_dir(a.name)
     f = wd / "bg.json"
@@ -491,16 +595,23 @@ def stop_worker_processes(name, pane_pids, say=lambda m: None, dry_run=False):
     return n + len(victims)
 
 
-def lab_runs_of(runs, name):
-    """The lab runs that belong to project NAME: its copy (`NAME`) and its worktrees' copies (`NAME--branch`)."""
+def lab_runs_of(runs, name, only=None):
+    """The lab runs that belong to project NAME: its copy (`NAME`) and its worktrees' copies (`NAME--folder`). only: just that lab project (a slot's worktree copy)."""
+    if only:
+        return [r for r in runs if r.get("project") == only]
     return [r for r in runs if r.get("project") == name or str(r.get("project", "")).startswith(name + "--")]
 
 
-def stop_worker_lab_runs(name, say, dry_run=False):
+def lab_project_of(worktree):
+    """The lab copy's name of a slot's worktree (`NAME--FOLDER`, see lab.py), or '' without one."""
+    return lab_copy_name(Path(worktree)) if worktree else ""
+
+
+def stop_worker_lab_runs(name, say, dry_run=False, only=None):
     """Stop the project's active lab runs (what they started too), say which. Nothing when the lab is not usable (inside it, not set up). -> how many."""
     if lab_ready():
         return 0
-    mine = lab_runs_of(lab_runs(), name)
+    mine = lab_runs_of(lab_runs(), name, only=only)
     for r in mine:
         say(f"lab run {r['id']} ({r['project']}, {fmt_age(time.time() - r.get('start', time.time()))}): {r.get('why') or 'no why'}" + (" (would be stopped)" if dry_run else ""))
     if mine and not dry_run:
@@ -514,6 +625,7 @@ def cmd_close(a):
     """hyperbeam close NAME: end the worker session claude-NAME. Never the user's session NAME. The worktrees the worker added under ~/.cache/hyperbeam-work are removed
     (with --force: screenshots, .venv) when nothing is uncommitted and no commit exists only there; the others are listed."""
     left = []
+    base, label = split_slot(a.name)
     wsess = worker_sess(a.name)
     if not session_exists(wsess):
         sys.exit(f"hyperbeam close: {a.name} has no worker")
@@ -529,12 +641,12 @@ def cmd_close(a):
         pane_pids = set()
     if dry:                                                 # nothing is touched: the processes `close` would stop, with their ports
         n = stop_worker_processes(a.name, pane_pids, lambda m: print(f"  {m}"), dry_run=True)
-        stop_worker_lab_runs(a.name, lambda m: print(f"  {m}"), dry_run=True)
+        stop_worker_lab_runs(base, lambda m: print(f"  {m}"), dry_run=True, only=lab_project_of(rec.get("worktree")) if label else None)
         print(f"{a.name}: dry run, {n} process(es) would be stopped; the session {wsess}, services and worktrees were not touched")
         return 0
     tmux("kill-session", "-t", f"={wsess}", check=False)
     try:                                                    # lab runs of this project (and its worktree copies): demo servers left behind fill the machine
-        stop_worker_lab_runs(a.name, lambda m: print(f"  {m}"))
+        stop_worker_lab_runs(base, lambda m: print(f"  {m}"), only=lab_project_of(rec.get("worktree")) if label else None)
     except Exception:
         pass
     try:                                                    # what the worker started with `hyperbeam bg`, and servers it left listening
@@ -542,15 +654,16 @@ def cmd_close(a):
     except Exception:
         pass
     try:                                                    # services the worker's `work` started go down; the user's stay
-        stop_worker_services(a.name, load_manifests().get(a.name) or {}, lambda m: print(f"  {m}"))
+        if not label:
+            stop_worker_services(a.name, load_manifests().get(a.name) or {}, lambda m: print(f"  {m}"))
     except Exception:
         pass
     rec = worker_state(a.name)[2]                           # read before the worker's folder goes: its refs at the start say which branches are the worker's
-    shutil.rmtree(project_dir(a.name) / "worker", ignore_errors=True)
+    shutil.rmtree(worker_state_dir(a.name), ignore_errors=True)
     try:                                                    # the worktrees the worker added go with it; quietly, never a reason to fail
-        path = known_path(a.name)
+        path = known_path(base)
         if (Path(path) / ".git").exists() and rec.get("worktrees") is not None:
-            left = clean_worker_worktrees(path, set(rec["worktrees"]))
+            left = clean_worker_worktrees(path, set(rec["worktrees"]), keep=live_slot_worktrees(base), only={rec["worktree"]} if label and rec.get("worktree") else None)
     except Exception:
         left = []
     print(f"{a.name}: worker closed (reports stay in {reports_dir(a.name)}/)")
@@ -592,14 +705,27 @@ def other_worktrees(path):
     return out
 
 
-def clean_worker_worktrees(path, before):
+def live_slot_worktrees(name):
+    """Worktree folders (str) of the project's running slot workers: no other worker's close or `status` may touch them."""
+    out = set()
+    for l in running_slots(name):
+        try:
+            w = json.loads((worker_state_dir(f"{name}:{l}") / "started.json").read_text()).get("worktree")
+        except (OSError, ValueError):
+            w = None
+        if w:
+            out.add(w)
+    return out
+
+
+def clean_worker_worktrees(path, before, keep=(), only=None):
     """Remove the worktrees under WORK_ROOT that are not in `before` (the list at `work` time) when it is safe: nothing uncommitted (untracked files count; ignored ones
     such as .venv do not) and no commit reachable only from it. `git worktree remove --force`, because of those ignored files. Worktrees outside WORK_ROOT (not in
     `before`) are never touched, only listed. Returns [(dir, why kept)]."""
     _g(path, "fetch", "-q", "--prune", "origin")
-    left = [(str(d), "outside ~/.cache/hyperbeam-work") for d in other_worktrees(path) if str(d) not in before]
+    left = [(str(d), "outside ~/.cache/hyperbeam-work") for d in other_worktrees(path) if str(d) not in before] if not only else []
     for d, b in work_worktree_info(path):
-        if str(d) in before:
+        if str(d) in before or str(d) in keep or (only and str(d) not in only):
             continue
         if _g(d, "status", "--porcelain")[1]:
             left.append((str(d), "has uncommitted changes"))
@@ -627,18 +753,25 @@ def cmd_status(a):
     for r in scan():
         n = r["name"]
         w = worker_state(n)[0] if worker_sess(n) in run_set else ""
-        if sanitize(n) in run_set or w:
-            print(f"{n}: session running" + (f"; worker {w}" if w else ""))
+        slots = [l for l in running_slots(n) if worker_sess(f"{n}:{l}") in run_set]
+        if sanitize(n) in run_set or w or slots:
+            print(f"{n}: session running" + (f"; worker {w}" if w else "") if sanitize(n) in run_set or w else f"{n}: no session; slot worker(s) only")
+            for l in slots:
+                st, detail, rec = worker_state(f"{n}:{l}")
+                print(f"  slot {l} ({worker_sess(f'{n}:{l}')}): worker {st}" + (f", {rec['branch']}" if rec.get("branch") else "") + (f", {rec['worktree']}" if rec.get("worktree") else ""))
             man, now = load_manifests().get(n) or {}, time.time()
             for sv in man.get("service", []):
                 rec, port = svc_records(n).get(sv["name"]), svc_port(man, sv)
                 if rec and port and port_open(port):
                     print(f"  {sv['name']}: started by {rec.get('by')}, idle {fmt_age(now - rec.get('seen', now))}" + (", kept running" if man.get("keep_running") else ""))
     for r in scan():                                        # worktrees under ~/.cache/hyperbeam-work of a project with no worker running
-        if r.get("git") and worker_sess(r["name"]) not in run_set and (Path(r["path"]) / ".git").exists():
+        if r.get("git") and (Path(r["path"]) / ".git").exists():
+            live = live_slot_worktrees(r["name"]) if worker_sess(r["name"]) in run_set or running_slots(r["name"]) else set()
             for d, b in work_worktree_info(r["path"]):
+                if worker_sess(r["name"]) in run_set or str(d) in live:
+                    continue
                 print(f"stale worktree: {d} ({r['name']}, {b or 'detached'}; no worker running)")
-            for d in other_worktrees(r["path"]):
+            for d in ([] if worker_sess(r["name"]) in run_set else other_worktrees(r["path"])):
                 print(f"left in place: {d} ({r['name']}; outside ~/.cache/hyperbeam-work)")
     return 0
 
@@ -739,7 +872,8 @@ def cmd_worker_report(_):
     task = rec.get("task") or "worker task"
     slug = re.sub(r"[^a-z0-9]+", "-", task.lower()).strip("-")[:40] or "report"
     Path(d).mkdir(parents=True, exist_ok=True)
-    f = Path(d) / (rec.get("report") or f"{time.strftime('%Y-%m-%d-%H%M%S')}-{slug}.md")
+    slot = os.environ.get("HB_SLOT", "")
+    f = Path(d) / (rec.get("report") or f"{time.strftime('%Y-%m-%d-%H%M%S')}-{slug}{'@' + slot if slot else ''}.md")
     earlier = ""
     if f.is_file():                                         # this run's report exists: a send round pushes the old final message down, a repeated Stop replaces it
         old = f.read_text()
@@ -747,7 +881,7 @@ def cmd_worker_report(_):
         if rec.get("sent", 0) > rec.get("reported", 0):
             earlier = (section(old, "Claude's final message") + ("\n\n---\n\n" + earlier if earlier else "")).strip()
     started = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rec["time"])) if rec.get("time") else "-"
-    f.write_text(f"# {task}\n\n- project: {os.environ.get('HB_PROJECT', '-')}\n- started: {started}\n- finished: {time.strftime('%Y-%m-%d %H:%M:%S')}\n- branch: {branch}\n- PR: {pr}\n"
+    f.write_text(f"# {task}\n\n- project: {os.environ.get('HB_PROJECT', '-')}{' (slot ' + slot + ')' if slot else ''}\n- started: {started}\n- finished: {time.strftime('%Y-%m-%d %H:%M:%S')}\n- branch: {branch}\n- PR: {pr}\n"
                  f"- transcript (the long form): {tp or '-'}\n\n## Claude's final message\n\n{msg.strip()}\n\n"
                  + (f"## Earlier rounds\n\n{earlier}\n\n" if earlier else "") + "## Commits since the worker started\n\n" + (commits or "none") + "\n")
     if rec:

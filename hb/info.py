@@ -723,7 +723,7 @@ def project_json(name, man, path, run_set, host):
             "share_url": f"https://{host}:{share}" if share and host else (man.get("url") if not share else None),
             "session": running, "services": services,
             "dot": st[0] if st else None, "problems": red_findings(name, man) if running else [],
-            "worker": worker_sess(name) in run_set, "git": git, "archived": bool(man.get("archived"))}
+            "worker": has_worker(name, run_set), "slots": running_slots(name), "git": git, "archived": bool(man.get("archived"))}
 
 
 def status_json():

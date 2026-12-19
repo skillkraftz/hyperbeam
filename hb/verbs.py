@@ -62,6 +62,14 @@ def run_cmd_stream(cmd, cwd, say):
     return p.wait()
 
 
+def warn_other_workers(name, say, verb):
+    """Say which workers (default or slots) run for the project, except the caller's own: `update` pulls and restarts the services under them. A warning only."""
+    mine = os.environ.get("HB_STATE", "")
+    others = [s for s in running_workers(name) if str(worker_state_dir(s)) != mine]
+    if others:
+        say(f"warning: {len(others)} worker(s) run for {name} ({', '.join(worker_sess(s) for s in others)}): `{verb}` changes what they work on or restarts the services they test against")
+
+
 def restart_services(name, say):
     """Re-run each service of the manifest in its window of the running session (C-c, then the command again). -> number restarted."""
     man = load_manifests().get(name) or {}
@@ -245,6 +253,8 @@ def run_verb(name, verb, path=None, say=print, since=None):
     if not path.is_dir():
         say(f"{path} does not exist")
         return 1
+    if verb in ("update", "restart"):
+        warn_other_workers(name, say, verb)
     if verb == "update":
         return verb_update(name, path, say, since=since)
     if verb == "version":
