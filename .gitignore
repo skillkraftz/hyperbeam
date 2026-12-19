@@ -18,5 +18,3 @@ node_modules/
 *.swp
 .DS_Store
 
-# hyperbeam clerk bench: a copy of ~/manager/clerk-bench (Andy's real memos) for lab runs; never commit
-clerk/local/

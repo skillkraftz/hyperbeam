@@ -13,12 +13,6 @@ listen_projects = ["Life", "Plans"]
 shift_afternoon = "12:30-17:30"
 shift_night = "02:00-06:00"
 shift_stop_usage = 95
-# The local Ollama model `hyperbeam clerk run` uses (docs/clerk.md has the comparison; `hyperbeam clerk bench` reruns it).
-clerk_model = "gpt-oss:20b"
-# `hyperbeam listen` lets the clerk try each new queue item before it reaches the manager (docs/clerk.md "First pass"). false: every item goes straight to the manager.
-clerk_first = true
-# Seconds the clerk may take on one queue item (real runs, listener, chat); then it is left for the manager and the next item starts. The bench has its own `--case-limit` (120).
-clerk_case_s = 1200
 # Tokens per request at which a conversation gets the quiet "start a fresh Claude" note (Claude Code's context re-read on every request).
 context_warn = 100000
 # The manager's conversation at this size gets a wrap-up message pasted once by `hyperbeam listen` (when idle). 0 = off.
