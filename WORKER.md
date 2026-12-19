@@ -15,5 +15,6 @@ The manager (the user's Opus conversation) sent you this task after the user sai
 - A flaky test: rerun it at most twice, then report it as flaky (with the section name) and carry on.
 - End with the usual final message: branch, PR URL, what changed, what you tested and how, what is untested, what the user should test. It is copied into your report.
 - `gh pr edit` can fail with a deprecated-projects error: change a PR body with `gh api -X PATCH repos/OWNER/REPO/pulls/N -f body=...` (or `--body-file` via `gh api ... -F body=@file`) instead of retrying.
+- Your conversation may be compacted automatically (`/compact` is pasted when it gets long): continue from the summary, the task and its done-criteria stay.
 
 The task follows.

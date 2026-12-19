@@ -342,7 +342,8 @@ def manager_state_dict(busy=None, t=None):
     if busy:
         source = "shift" if rec and (rec.get("pasted") or rec["started"]) >= delivered else "andy"
     return {"at": t, "shift": rec["shift"] if rec else None, "shift_until": rec["until"] if rec else None, "busy": bool(busy), "source": source,
-            "next_shift": next_shift(t, rec["shift"] if rec else None)}
+            "next_shift": next_shift(t, rec["shift"] if rec else None),
+            "compactions_today": (lambda d: d["n"] if d.get("date") == time.strftime("%F", time.localtime(t)) else 0)(listen_load().get("compact_day") or {})}
 
 
 def manager_state_write(**kw):
