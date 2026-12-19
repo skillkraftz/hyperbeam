@@ -18,7 +18,7 @@ def listen_load():
     except Exception:
         d = {}
     return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0, **({"waiting_logged": True} if d.get("waiting_logged") else {}),
-            **{k: d[k] for k in ("clerk_tried", "clerk_card", "clerk_skip_logged") if d.get(k)}}
+            **{k: d[k] for k in ("clerk_tried", "clerk_card", "clerk_skip_logged", "wrapped") if d.get(k)}}
 
 
 def listen_save(d):
@@ -380,6 +380,32 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
     return True
 
 
+LISTEN_WRAP_MSG = ("[context] This conversation is over 100k tokens. Wrap up now: do the wrap-up steps (notes, now.md, handoff.md, commit), "
+                   "then say 'wrap-up committed' and stop.")
+
+
+def listen_wrap(say=print):
+    """Once per manager conversation (session id kept in listen.json) that re-reads >= `context_wrap` tokens per request: paste the wrap-up message when the manager is idle.
+    -> True if pasted."""
+    limit = cfg_get("context_wrap")
+    mine = [r for r in conversation_sizes(within=3 * 3600) if r[0] == MENU]
+    if not limit or not mine or mine[0][2] < limit:
+        return False
+    sid = mine[0][1]
+    state = listen_load()
+    if sid in state.get("wrapped", []):
+        return False
+    pane = listen_pane()
+    if not pane or not pane_ready(pane):
+        return False                 # busy or typing: next poll
+    paste_to(pane, LISTEN_WRAP_MSG)
+    state["wrapped"] = (state.get("wrapped", []) + [sid])[-20:]
+    state["delivered_at"] = time.time()
+    listen_save(state)
+    listen_log(f"context wrap-up pasted to {pane} ({fmt_tok(mine[0][2])} per request, session {sid})")
+    return True
+
+
 def cmd_listen(a):
     """hyperbeam listen [--once] [--dry-run] [--install]: poll memos.md and planbeam every 30 s and paste what is new into the second manager."""
     if a.install:
@@ -404,6 +430,10 @@ def cmd_listen(a):
             listen_once()
         except Exception as e:
             listen_log(f"error: {e}")
+        try:
+            listen_wrap()
+        except Exception as e:
+            listen_log(f"context wrap: {e}")
         manager_state_write()                    # for dashbeam (shift part)
         if time.time() - usage_at >= SHIFT_USAGE_EVERY:
             usage_at = time.time()
