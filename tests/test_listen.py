@@ -227,3 +227,46 @@ class ContextWrap(Listen):
         self.assertIn("wrap-up committed", first[0])
         self.assertEqual(self.run_wrap(130000), [])                 # once per session id
         self.assertEqual(len(self.run_wrap(120000, sid="s2")), 1)   # a new conversation counts again
+
+
+class WorkerCompact(Listen):
+    """listen_compact: worker conversations at >= worker_compact tokens get /compact pasted when idle; regrowth, spacing and cap rules; the manager is not a worker."""
+
+    def run_c(self, size, ready=True, busy=False, now=1000000.0, sid="w1", spec="jam:viz", limit=100000):
+        pasted = []
+        with mock.patch.object(hb, "worker_conversations", lambda: [(spec, sid, size)]), mock.patch.object(hb, "pane_ready", lambda p: ready), \
+                mock.patch.object(hb, "worker_pane_busy", lambda p: busy), mock.patch.object(hb, "paste_to", lambda p, t: pasted.append((p, t))), \
+                mock.patch.object(hb, "cfg_get", lambda k: {"worker_compact": limit}.get(k)):
+            hb.listen_compact(now)
+        return pasted
+
+    def test_trigger_and_idle(self):
+        self.assertEqual(self.run_c(99999), [])
+        self.assertEqual(self.run_c(150000, ready=False), [])      # busy or text in the input: nothing remembered
+        self.assertEqual(self.run_c(150000, busy=True), [])        # background shell/monitor
+        self.assertEqual(self.run_c(150000, limit=0), [])          # off
+        got = self.run_c(143000)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "=claude-jam-viz:")            # slot worker's session
+        self.assertTrue(got[0][1].startswith("/compact Keep:"))
+
+    def test_regrowth_spacing_cap(self):
+        t = 1000000.0
+        self.assertEqual(len(self.run_c(150000, now=t)), 1)
+        self.assertEqual(self.run_c(150000, now=t + 5000), [])     # size never fell: not again
+        self.assertEqual(self.run_c(40000, now=t + 20), [])          # falls (nothing pasted)
+        self.assertEqual(self.run_c(150000, now=t + 100), [])      # regrown but under 10 minutes
+        self.assertEqual(len(self.run_c(150000, now=t + 700)), 1)
+        for i in range(2, 6):
+            self.run_c(40000, now=t + 1000 * i)
+            self.assertEqual(len(self.run_c(150000, now=t + 1000 * i + 700)), 1)   # 3rd..6th
+        self.run_c(40000, now=t + 9000)
+        self.assertEqual(self.run_c(150000, now=t + 10000), [])    # capped at 6
+        self.assertIn("close and restart", (hb.DATA_DIR / "listen.log").read_text())
+
+    def test_default_worker_and_manager_excluded(self):
+        self.assertEqual(self.run_c(150000, spec="jam", sid="w2")[0][0], "=claude-jam:")
+        # conversation_sizes also lists the manager and the user's sessions: only ids a worker recorded are looked at
+        with mock.patch.object(hb, "conversation_sizes", lambda **k: [(hb.MENU, "m1", 500000, 0)]), mock.patch.object(hb, "scan", lambda: [{"name": "jam"}]), \
+                mock.patch.object(hb, "running_workers", lambda n: [n]), mock.patch.object(hb, "worker_state_dir", lambda s: Path("/nonexistent")):
+            self.assertEqual(hb.worker_conversations(), [])

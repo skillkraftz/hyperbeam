@@ -23,3 +23,5 @@ clerk_case_s = 1200
 context_warn = 100000
 # The manager's conversation at this size gets a wrap-up message pasted once by `hyperbeam listen` (when idle). 0 = off.
 context_wrap = 110000
+# A worker conversation at this size (tokens per request) gets `/compact ...` pasted by `hyperbeam listen` when its pane is idle (again after it grew back; max 6 times). 0 = off.
+worker_compact = 100000

@@ -18,7 +18,7 @@ def listen_load():
     except Exception:
         d = {}
     return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0, **({"waiting_logged": True} if d.get("waiting_logged") else {}),
-            **{k: d[k] for k in ("clerk_tried", "clerk_card", "clerk_skip_logged", "wrapped") if d.get(k)}}
+            **{k: d[k] for k in ("clerk_tried", "clerk_card", "clerk_skip_logged", "wrapped", "compact", "compact_day") if d.get(k)}}
 
 
 def listen_save(d):
@@ -406,6 +406,76 @@ def listen_wrap(say=print):
     return True
 
 
+WORKER_COMPACT_MSG = ("/compact Keep: the task prompt and its done-criteria, what is finished and what remains, files changed and why, test commands and their last results, "
+                      "open problems, decisions made. Drop: tool output, file dumps, logs, dead ends.")
+COMPACT_GAP = 600       # seconds between two compactions of one worker
+COMPACT_MAX = 6         # per conversation; then the worker should be closed/restarted
+
+
+def worker_conversations():
+    """[(worker spec, session id, tokens per request)] of every running worker (`claude-NAME`, `claude-NAME-LABEL`) whose conversation is known: the session id
+    its first prompt recorded in its state folder, looked up in conversation_sizes(). The manager is not a worker."""
+    sizes = {r[1]: r[2] for r in conversation_sizes(within=6 * 3600)}
+    out = []
+    for r in scan():
+        for spec in running_workers(r["name"]):
+            try:
+                sid = (worker_state_dir(spec) / "session_id").read_text().strip()
+            except OSError:
+                continue
+            if sid in sizes:
+                out.append((spec, sid, sizes[sid]))
+    return out
+
+
+def worker_pane_busy(pane):
+    """True when the worker's footer lists background shells/monitors (BACKGROUND_RE)."""
+    screen = tmux("capture-pane", "-p", "-t", pane, check=False).stdout.rstrip().splitlines()
+    return any(BACKGROUND_RE.search(l) for l in screen[-3:])
+
+
+def listen_compact(now=None):
+    """Every worker conversation re-reading >= `worker_compact` tokens per request (0 = off) gets `/compact ...` pasted when its pane is idle with an empty input and
+    no background shells. Again only after the size was seen below the limit once more, at least COMPACT_GAP s apart, at most COMPACT_MAX times per conversation
+    (state "compact" in listen.json). -> the specs pasted to."""
+    limit = cfg_get("worker_compact")
+    if not limit:
+        return []
+    now = now or time.time()
+    state = listen_load()
+    comp = state.get("compact", {})
+    done = []
+    for spec, sid, size in worker_conversations():
+        c = comp.get(sid) or {"n": 0, "at": 0, "wait_drop": False}
+        if size < limit:
+            c["wait_drop"] = False
+            if sid in comp:
+                comp[sid] = c
+            continue
+        if c["wait_drop"] or now - c["at"] < COMPACT_GAP:
+            continue
+        if c["n"] >= COMPACT_MAX:
+            if not c.get("capped"):
+                c["capped"] = True
+                comp[sid] = c
+                listen_log(f"worker compact: {spec} {fmt_tok(size)}, compacted {c['n']} times already: close and restart this worker instead")
+            continue
+        pane = f"={worker_sess(spec)}:"
+        if not pane_ready(pane) or worker_pane_busy(pane):
+            continue                     # busy or typing: next poll
+        paste_to(pane, WORKER_COMPACT_MSG)
+        c.update(n=c["n"] + 1, at=now, wait_drop=True)
+        comp[sid] = c
+        day = time.strftime("%F", time.localtime(now))
+        state["compact_day"] = {"date": day, "n": (state.get("compact_day") or {}).get("n", 0) if (state.get("compact_day") or {}).get("date") == day else 0}
+        state["compact_day"]["n"] += 1
+        listen_log(f"worker compact: {spec} {fmt_tok(size)}, pasted")
+        done.append(spec)
+    state["compact"] = dict(list(comp.items())[-60:])
+    listen_save(state)
+    return done
+
+
 def cmd_listen(a):
     """hyperbeam listen [--once] [--dry-run] [--install]: poll memos.md and planbeam every 30 s and paste what is new into the second manager."""
     if a.install:
@@ -434,6 +504,10 @@ def cmd_listen(a):
             listen_wrap()
         except Exception as e:
             listen_log(f"context wrap: {e}")
+        try:
+            listen_compact()
+        except Exception as e:
+            listen_log(f"worker compact: {e}")
         manager_state_write()                    # for dashbeam (shift part)
         if time.time() - usage_at >= SHIFT_USAGE_EVERY:
             usage_at = time.time()
