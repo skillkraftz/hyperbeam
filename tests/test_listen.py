@@ -206,3 +206,24 @@ def types_ns(**k):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContextWrap(Listen):
+    """listen_wrap: the manager's conversation at >= context_wrap tokens gets one wrap-up paste per session id, only when the pane is idle."""
+
+    def run_wrap(self, size, ready=True, sid="s1"):
+        pasted = []
+        with mock.patch.object(hb, "conversation_sizes", lambda **k: [(hb.MENU, sid, size, 0)]), mock.patch.object(hb, "listen_pane", lambda: "%1"), \
+                mock.patch.object(hb, "pane_ready", lambda p: ready), mock.patch.object(hb, "paste_to", lambda p, t: pasted.append(t)), \
+                mock.patch.object(hb, "cfg_get", lambda k: {"context_wrap": 110000}.get(k)):
+            hb.listen_wrap()
+        return pasted
+
+    def test_trigger(self):
+        self.assertEqual(self.run_wrap(109999), [])                 # under the limit
+        self.assertEqual(self.run_wrap(120000, ready=False), [])    # busy: nothing is remembered
+        first = self.run_wrap(120000)
+        self.assertEqual(len(first), 1)
+        self.assertIn("wrap-up committed", first[0])
+        self.assertEqual(self.run_wrap(130000), [])                 # once per session id
+        self.assertEqual(len(self.run_wrap(120000, sid="s2")), 1)   # a new conversation counts again
