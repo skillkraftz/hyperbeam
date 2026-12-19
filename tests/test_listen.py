@@ -182,6 +182,20 @@ class Queue(Listen):
         self.assertIn("real", msg)
         self.assertIn("dashbeam queue done ID", msg)
 
+    def test_old_clerk_keys_are_ignored_and_queue_items_go_to_the_manager(self):
+        """Old clerk keys in listen.json and in config.toml do nothing: every queue item is pasted to the manager."""
+        hb.listen_save({"memos": [], "comments": [], "queue": [], "seeded": True, "clerk_tried": {"q1": {"at": 1}}, "clerk_card": {"date": "x"}, "clerk_skip_logged": "y"})
+        self.assertNotIn("clerk_tried", hb.listen_load())
+        cfg = {**hb.load_cfg(), "clerk_first": True, "clerk_model": "x", "clerk_case_s": 5}
+        pasted = []
+        with mock.patch.object(hb, "load_cfg", return_value=cfg), mock.patch.object(hb, "listen_pane", return_value="%9"), mock.patch.object(hb, "pane_ready", return_value=True), \
+                mock.patch.object(hb, "paste_to", lambda pane, text: pasted.append(text)):
+            self.assertTrue(hb.listen_once(memos_file=self.memos, comments_fn=lambda: [], queue_file=self.q))
+        self.assertEqual(hb.listen_load()["queue"], ["q1", "q2", "q3"])
+        for i in ("q1", "q2", "q3"):
+            self.assertIn(f"[{i}]", pasted[0])
+        self.assertNotIn("clerk", pasted[0])
+
     def test_no_queue_file_falls_back_to_memos(self):
         out = []
         hb.listen_once(dry_run=True, memos_file=self.memos, comments_fn=self.comments, say=out.append, queue_file=self.d / "none.jsonl")

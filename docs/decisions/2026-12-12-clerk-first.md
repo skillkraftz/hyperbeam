@@ -6,6 +6,8 @@ prs: []
 supersedes: []
 ---
 
+Removed 2026-12-19 together with the clerk (see 2026-12-12-clerk): code deleted (see git history before this PR)
+
 # The clerk tries first on new queue items (`clerk_first`)
 
 ## Decision

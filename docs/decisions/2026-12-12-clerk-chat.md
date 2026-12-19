@@ -6,6 +6,8 @@ prs: [134]
 supersedes: []
 ---
 
+Removed 2026-12-19 together with the clerk (see 2026-12-12-clerk): code deleted (see git history before this PR)
+
 # The clerk can be watched and talked to; Ollama errors are retried; it can rewrite a clerk-made description
 
 ## Decision
