@@ -1,5 +1,7 @@
 """worker_state: a finished worker is not "finished" right after `send` until Claude took the prompt, nor while a background task or monitor still runs.
 Runs in the lab: `hyperbeam hyperbeam test`."""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -31,7 +33,7 @@ class WorkerState(unittest.TestCase):
         self.addCleanup(setattr, hb, "tmux", hb.tmux)
         hb.tmux = lambda *a, **k: types.SimpleNamespace(stdout=self.screen, returncode=0)
         self.wd = hb.worker_dir("proj")
-        self.rec = {"time": time.time() - 100, "reported": time.time() - 50}
+        self.rec = {"time": time.time() - 100, "prompted": time.time() - 99, "reported": time.time() - 50}
         self.set("waiting finished responding\n")
 
     def set(self, txt, **rec):
@@ -131,6 +133,71 @@ class WorkerState(unittest.TestCase):
                      "  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents"):
             self.pane = line + "\n" if "⏵" in line else line + "\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
             self.assertEqual(self.state(), "finished", line)
+
+    IMPORTS = ("\u2500" * 40 + "\n Allow external CLAUDE.md file imports?\n\n This project's CLAUDE.md imports files outside the current working directory. Never allow this for third-party"
+               " repositories.\n\n \u276f 1. Yes, allow external imports\n   2. No, disable external imports\n\n Enter to confirm \u00b7 Esc to cancel\n")
+    PERMISSION = ("\u276f fix the thing\n\u25cf Bash(rm x)\n" + "\u2500" * 40 + "\n Bash command\n\n   rm x\n\n Do you want to proceed?\n   1. Yes\n \u276f 2. Yes, and don't ask again\n   3. No\n\n Esc to cancel\n")
+    BOX = "\n" + "\u2500" * 40 + "\n\u276f\xa0\n" + "\u2500" * 40 + "\n  \u23f5\u23f5 bypass permissions on\n"
+
+    def test_question_text(self):
+        self.assertEqual(hb.pane_question(self.IMPORTS), "Allow external CLAUDE.md file imports?")
+        self.assertEqual(hb.pane_question(self.PERMISSION), "Do you want to proceed?")
+        self.assertEqual(hb.pane_question("Pick a theme\n\u276f Dark\n  Light\nEnter to select"), "Pick a theme")
+        for screen in ("", "$ ", "\u25cf Steps:\n  1. read\n  2. write\n", "\u25cf Do you want to proceed?\n  1. yes\n  2. no" + self.BOX,      # an answer, with the empty input box under it
+                       "Do you want to proceed?\n\u276f 1. Yes\n  2. No\n  esc to interrupt\n"):
+            self.assertEqual(hb.pane_question(screen), "", screen)
+
+    def test_a_question_without_a_hook_is_blocked_after_a_minute(self):
+        self.set("working\n")
+        self.screen = self.IMPORTS
+        self.assertEqual(self.state(), "working")                      # first seen now
+        f = self.wd / "stuck.json"
+        f.write_text(json.dumps({**json.loads(f.read_text()), "since": time.time() - hb.STUCK_AFTER - 1}))
+        self.assertEqual(hb.worker_state("proj")[:2], ("blocked", "Claude Code asks: Allow external CLAUDE.md file imports?"))
+        f.write_text(json.dumps({"q": "Allow external CLAUDE.md file imports?", "since": time.time() - 9000, "seen": time.time() - 8000}))
+        self.assertEqual(self.state(), "working")                      # an old look says nothing about now
+        self.screen = "\u25cf thinking\n  esc to interrupt\n"          # answered: it works again, and the clock is gone
+        self.assertEqual(self.state(), "working")
+        self.assertFalse(f.exists())
+
+    def test_one_look_is_enough_when_the_pane_has_been_silent(self):
+        self.set("working\n")
+        self.screen = self.IMPORTS
+        with mock.patch.object(hb, "pane_quiet", lambda s: 7200):
+            self.assertEqual(self.state(), "blocked")
+            self.screen = "\u25cf Bash(long build)\n" + self.BOX
+            self.assertEqual(self.state(), "working")                  # silent, but nothing is asked
+
+    def test_no_prompt_taken_90_s_after_the_start_is_blocked(self):
+        self.rec.pop("prompted")
+        self.set("working\n", time=time.time() - 80)
+        self.assertEqual(self.state(), "working")
+        self.set("working\n", time=time.time() - 95)
+        st, detail, _ = hb.worker_state("proj")
+        self.assertEqual(st, "blocked")
+        self.assertIn("not taken its prompt", detail)
+        self.screen = "  esc to interrupt\n"
+        self.assertEqual(self.state(), "working")
+        self.screen = ""
+        (self.wd / "session_id").write_text("s")                       # the prompt hook ran
+        self.assertEqual(self.state(), "working")
+
+    def test_status_and_wait_say_stuck(self):
+        self.set("working\n")
+        self.screen = self.IMPORTS
+        self.pane = "Allow external?\nlast pane line"
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(hb, "pane_quiet", lambda s: 7200), mock.patch.object(hb, "scan", lambda: [{"name": "proj"}]), mock.patch.object(hb, "running_slots", lambda n: []), \
+                mock.patch.object(hb, "running_sessions", lambda: {"proj", "claude-proj"}), mock.patch.object(hb, "load_manifests", lambda: {}), contextlib.redirect_stdout(out):
+            hb.cmd_status(None)
+            self.assertIn("worker stuck (Claude Code asks: Allow external CLAUDE.md file imports?)", out.getvalue())
+            self.assertEqual(hb.project_json("proj", {}, "/nonexistent", {"claude-proj"}, None)["stuck"], [{"worker": "proj", "why": "Claude Code asks: Allow external CLAUDE.md file imports?"}])
+            self.assertEqual(hb.cmd_wait(types.SimpleNamespace(names=["proj"], timeout=5)), 2)
+        self.assertIn("last pane line", out.getvalue())
+        self.screen = "  esc to interrupt\n"
+        with mock.patch.object(hb, "pane_quiet", lambda s: 25 * 60), mock.patch.object(hb, "WAIT_POLL", 0.05), contextlib.redirect_stderr(err):
+            self.assertEqual(hb.cmd_wait(types.SimpleNamespace(names=["proj"], timeout=0.1)), 1)
+        self.assertIn("still working: proj (pane last changed 25m ago)", err.getvalue())
 
     def test_prompt_hook_records_prompted_only_for_the_workers_session(self):
         import io, sys

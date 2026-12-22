@@ -122,6 +122,55 @@ def pane_working(wsess):
     return "esc to interrupt" in tmux("capture-pane", "-p", "-t", f"={wsess}:", check=False).stdout
 
 
+STUCK_AFTER = 60                                         # seconds a Claude Code question must stand on the worker's screen before the worker counts as blocked
+PROMPT_WAIT = 90                                         # seconds after the start by which Claude must have taken its first prompt
+QUESTION_RE = re.compile(r"enter to (?:confirm|select|continue)|esc to (?:cancel|exit)|do you want to |do you trust ", re.I)
+OPTION_RE = re.compile(r"[\u276f>]?\s*\d+[.)]\s+\S")
+
+
+def pane_question(screen):
+    """The text of the Claude Code question or menu on the screen (captured with -e), '' when there is none: a hint such as "Enter to confirm" or "Do you want to ...", or a
+    \u276f in a list of numbered choices, while no empty input box is there and Claude is not mid-turn ("esc to interrupt")."""
+    if "esc to interrupt" in screen or parse_input_box(screen) == "":
+        return ""
+    lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).strip(" \t\xa0\u2502|") for l in screen.splitlines()]
+    lines = [l for l in lines if l][-30:]
+    opts = [i for i, l in enumerate(lines) if OPTION_RE.match(l)]
+    hints = [i for i, l in enumerate(lines) if QUESTION_RE.search(l)]
+    if not hints and not (len(opts) > 1 and any(lines[i][0] in "\u276f>" for i in opts)):
+        return ""
+    end = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith("\u276f")), hints[-1] + 1 if hints else opts[0])      # the question stands above its choices
+    while end > 0 and end - 1 in opts:                       # the cursor is on a later choice
+        end -= 1
+    above = [l for l in lines[:end] if re.search(r"\w", l)]
+    return next((l for l in reversed(above) if l.endswith("?")), above[-1] if above else lines[hints[0]] if hints else lines[opts[0]])
+
+
+def pane_quiet(wsess):
+    """Seconds since the worker's pane last printed anything (tmux's window_activity), 0 when unknown."""
+    t = tmux("display-message", "-p", "-t", f"={wsess}:", "#{window_activity}", check=False).stdout.strip()
+    return max(0.0, time.time() - int(t)) if t.isdigit() else 0.0
+
+
+def worker_question(name):
+    """(the question on the worker's screen or '', seconds it has stood there). Its age is the longer of the pane's silence and our own clock (stuck.json in the
+    worker's folder: worker_state is polled by separate processes, and a screen that redraws is never silent)."""
+    wsess, f = worker_sess(name), worker_state_dir(name) / "stuck.json"
+    q = pane_question(tmux("capture-pane", "-p", "-e", "-t", f"={wsess}:", check=False).stdout)
+    if not q:
+        f.unlink(missing_ok=True)
+        return "", 0
+    try:
+        d = json.loads(f.read_text())
+    except (OSError, ValueError):
+        d = {}
+    now = time.time()
+    if d.get("q") != q or now - d.get("seen", 0) > 2 * STUCK_AFTER:      # not looked at for a while: it may be a new question with the same words
+        d = {"q": q, "since": now}
+    f.write_text(json.dumps({**d, "seen": now}))
+    return q, max(time.time() - d["since"], pane_quiet(wsess))
+
+
 def background_count(name):
     """How many background shells/monitors the footer of the worker's pane lists (0 when none). They do not keep a worker "working": its turn has ended."""
     m = BACKGROUND_RE.search(pane_tail(f"={worker_sess(name)}:", 1))
@@ -176,7 +225,8 @@ def background_idle(name):
 
 
 def worker_state(name):
-    """('working'|'finished'|'blocked'|'ended'|'dead'|'none', detail, started.json) from the worker's hook state file and its session."""
+    """('working'|'finished'|'blocked'|'ended'|'dead'|'none', detail, started.json) from the worker's hook state file, its session and its screen (no hook fires for
+    Claude Code's own start-up questions: the state file then says "working" for hours). Nothing here ever answers a question."""
     try:
         rec = json.loads((worker_state_dir(name) / "started.json").read_text())
     except (OSError, ValueError):
@@ -198,11 +248,17 @@ def worker_state(name):
             return "finished", f"done ({n} background shell(s) still running)", rec
         return "working", f"waiting on {n} background shell(s) (a process is using CPU, or the pane just changed; Claude is woken when they end)", rec
     if txt.startswith("waiting"):
-        return "blocked", txt[len("waiting"):].strip(), rec
+        q = pane_question(tmux("capture-pane", "-p", "-e", "-t", f"={worker_sess(name)}:", check=False).stdout)
+        return "blocked", txt[len("waiting"):].strip() + (f": {q}" if q else ""), rec
     if not session_exists(worker_sess(name)):
         return "ended", "its session is gone", rec
     if pane_dead(worker_sess(name)):
         return "dead", "its pane is back at the shell: Claude is not running", rec
+    q, age = worker_question(name)
+    if q and age >= STUCK_AFTER:
+        return "blocked", f"Claude Code asks: {q}", rec
+    if not rec.get("prompted") and not (worker_state_dir(name) / "session_id").exists() and time.time() - rec.get("time", 0) >= PROMPT_WAIT and not pane_working(worker_sess(name)):
+        return "blocked", f"Claude has not taken its prompt {fmt_age(time.time() - rec.get('time', 0))} after the start" + (f"; it asks: {q}" if q else ""), rec
     return "working", "", rec
 
 
@@ -289,7 +345,8 @@ def cmd_work(a):
     if not wait_for_claude(CLAUDE_FIND_WAIT):
         sys.exit("hyperbeam work: the `claude` command is not found on PATH (Claude Code may be updating itself); the worker was not started. Try again in a minute.")
     wd = worker_dir(spec)
-    (wd / "session_id").unlink(missing_ok=True)
+    for f in ("session_id", "stuck.json"):
+        (wd / f).unlink(missing_ok=True)
     (wd / "claude").write_text("working\n")             # a stale state of an earlier worker must not look like "finished"
     task = next((l.lstrip("# ").strip() for l in pf.read_text().splitlines() if l.strip()), "worker task")
     (wd / "started.json").write_text(json.dumps({"time": time.time(), "worktrees": before, "head": git_out(path, "rev-parse", "HEAD"), "refs": git_refs(path), "task": task, "prompt": str(pf),
@@ -321,13 +378,18 @@ def cmd_wait(a):
     Exit 0 all finished, 1 timeout, 2 a worker is blocked (a question, or a prompt unanswered for BLOCKED_GRACE seconds), its session ended, it died (pane back at the shell)
     or it finished but no report appeared (then the pane's last lines and the transcript path are printed)."""
     deadline = time.time() + a.timeout if a.timeout else None
-    pending, code, seen, asking = list(dict.fromkeys(a.names)), 0, {}, {}
+    pending, code, seen, asking, screens = list(dict.fromkeys(a.names)), 0, {}, {}, {}
     for n in pending:
         if worker_state(n)[0] == "none":
             sys.exit(f"hyperbeam wait: {n} has no worker")
     while pending:
         for n in list(pending):
             st, detail, rec = worker_state(n)
+            sig = pane_tail(f"={worker_sess(n)}:", 50)
+            if n not in screens:
+                screens[n] = (sig, time.time() - pane_quiet(worker_sess(n)))
+            elif screens[n][0] != sig:
+                screens[n] = (sig, time.time())
             if st == "blocked" and detail.startswith("needs your input"):
                 if time.time() - asking.setdefault(n, time.time()) < BLOCKED_GRACE:
                     continue                                # a prompt Claude Code may block by itself and move on from: keep waiting
@@ -341,6 +403,8 @@ def cmd_wait(a):
                 code = max(code, 2)
             if st == "dead":
                 print(f"{n}: the worker died: Claude is not running in {worker_sess(n)} (its pane is at the shell). Last lines of the pane:\n{pane_tail(f'={worker_sess(n)}:', 15)}", flush=True)
+            if st == "blocked":
+                print(f"{n}: the worker is stuck: {detail}. Nothing was answered for it. Last lines of the pane:\n{pane_tail(f'={worker_sess(n)}:', 15)}", flush=True)
             if st == "finished" and not rep:
                 code = max(code, 2)                         # the report write failed, or never ran: the manager must look
                 try:
@@ -352,7 +416,7 @@ def cmd_wait(a):
             print(f"{n}: {rep or '(no report: worker ' + st + (': ' + detail if detail else '') + ')'}" + (f" ({detail})" if rep and st == "finished" and detail else ""), flush=True)
         if pending:
             if deadline and time.time() > deadline:
-                print(f"hyperbeam wait: timeout; still working: {', '.join(pending)}", file=sys.stderr)
+                print("hyperbeam wait: timeout; still working: " + ", ".join(f"{n} (pane last changed {fmt_age(time.time() - screens[n][1])} ago)" for n in pending), file=sys.stderr)
                 return 1
             time.sleep(WAIT_POLL)
     return code
@@ -744,6 +808,17 @@ def clean_worker_worktrees(path, before, keep=(), only=None):
     return left
 
 
+def worker_word(st, detail):
+    """How `status` names a worker's state: a blocked one is "stuck", with what it waits on."""
+    return f"stuck ({detail})" if st == "blocked" else st
+
+
+def stuck_workers(name):
+    """[{worker, why}] of the project's workers that are blocked (`status --json`)."""
+    states = [(spec, *worker_state(spec)[:2]) for spec in running_workers(name)]
+    return [{"worker": spec, "why": detail} for spec, st, detail in states if st == "blocked"]
+
+
 def cmd_status(a):
     """hyperbeam status: which project sessions run, and each worker's state. --json: one object per project (dashbeam's Projects tab)."""
     if getattr(a, "json", False):
@@ -752,13 +827,13 @@ def cmd_status(a):
     run_set = running_sessions()
     for r in scan():
         n = r["name"]
-        w = worker_state(n)[0] if worker_sess(n) in run_set else ""
+        w = worker_word(*worker_state(n)[:2]) if worker_sess(n) in run_set else ""
         slots = [l for l in running_slots(n) if worker_sess(f"{n}:{l}") in run_set]
         if sanitize(n) in run_set or w or slots:
             print(f"{n}: session running" + (f"; worker {w}" if w else "") if sanitize(n) in run_set or w else f"{n}: no session; slot worker(s) only")
             for l in slots:
                 st, detail, rec = worker_state(f"{n}:{l}")
-                print(f"  slot {l} ({worker_sess(f'{n}:{l}')}): worker {st}" + (f", {rec['branch']}" if rec.get("branch") else "") + (f", {rec['worktree']}" if rec.get("worktree") else ""))
+                print(f"  slot {l} ({worker_sess(f'{n}:{l}')}): worker {worker_word(st, detail)}" + (f", {rec['branch']}" if rec.get("branch") else "") + (f", {rec['worktree']}" if rec.get("worktree") else ""))
             man, now = load_manifests().get(n) or {}, time.time()
             for sv in man.get("service", []):
                 rec, port = svc_records(n).get(sv["name"]), svc_port(man, sv)
