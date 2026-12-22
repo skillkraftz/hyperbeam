@@ -1,5 +1,5 @@
 # hyperbeam, part 'pace': `hyperbeam pace [--dry|--install]`, run by a user timer every 15 min. Reads rate-limits.json (the status line's rate_limits): tells the manager pane when the
-# week is 5+ points under its line (elapsed share of the week since the reset; pull work forward), and warns (manager pane + one dashbeam message a day) when it is 10+ over. No imports of its own.
+# week is 5+ points under its line (elapsed share of the week since the reset) and work Andy approved is open, and warns (manager pane + one dashbeam message a day) when it is 10+ over. No imports of its own.
 PACE_UNIT = "hyperbeam-pace"
 PACE_STALE = 2 * 3600          # rate-limits.json older than this: do nothing
 PACE_REPEAT = 6 * 3600         # no second spare nudge sooner than this
@@ -8,7 +8,7 @@ PACE_SPARE_MIN = 5             # points under the weekly line that make a spare 
 PACE_LAST_HOURS = 48           # in the last 48 h before the weekly reset any spare is "use it"
 PACE_FIVE_FULL = 95            # a 5-hour window this full is about to block: no nudge
 PACE_WINDOW_WEEK = 12.5        # a full 5-hour window is about 12-13% of the week (measured 12-09)
-PACE_AUDIT_DAYS = 3
+PACE_NAMED = 5                 # approved items a nudge names
 PACE_WEEK_OVER = 10            # used >= line + 10 is over: slow down (not in the last 48 h: any spare is "use it"); used <= line + 3 counts as under budget (the manager's rule) (the shift stops too)
 
 
@@ -257,63 +257,36 @@ def pace_decide(rl, now, st, ppw=None, measured=False):
         msgs.append(("week", key, f"[pace] week: {round(week['used'])}% used, line {round(week['line'])}%, resets {pace_when(week['resets'])}, over the line by {round(week['used'] - week['line'])} points. "
                      "Slow down: only small fixes and docs, no spare pulls."))
     elif pace_spare_wanted(five, week, st, now):
-        un = pace_unaudited(now)
-        bl = pace_backlog()
-        bl = [s if len(s) <= 70 else s[:69] + "…" for s in bl]
-        night = pace_night_open()
+        work = pace_approved()
+        if not work:
+            return False, five, week, msgs                 # nothing Andy approved is open: no nudge
         head = (f"[pace] week {round(week['used'])}% used, line {round(week['line'])}%: ~{round(week['spare'])} points spare ≈ {week['spare'] / ppw:.0f} full windows{f' (measured {ppw:.1f} points per window)' if measured else ''}"
                 f"{' (reset in under 48 h)' if week['last'] else ''}; reset {pace_when(week['resets'])}.")
-        if not (night or bl or un):
-            pull = " Backlog empty: add to ~/manager/backlog.md."
-        else:
-            parts = ["~/manager/night.md open items first"]
-            if bl:
-                parts.append("then the next backlog items (~/manager/backlog.md): " + "; ".join(bl))
-            parts.append(f"then read-only audits of projects not audited in {PACE_AUDIT_DAYS}+ days ({', '.join(un)})" if un else f"nothing is overdue for an audit ({PACE_AUDIT_DAYS}+ days)")
-            pull = " Pull: " + ", ".join(parts) + "."
+        names = [f"{where}: {t if len(t) <= 70 else t[:69] + '…'}" for where, t in work[:PACE_NAMED]]
+        more = f"; and {len(work) - PACE_NAMED} more" if len(work) > PACE_NAMED else ""
+        pull = " Approved and open: " + "; ".join(names) + more + "."
         msgs.append(("spare", str(now), head + pull))
     return False, five, week, msgs
 
 
-def pace_unaudited(now, days=PACE_AUDIT_DAYS):
-    """Names of the projects (manifests) with no worker report whose task mentions an audit in the last `days` days."""
-    recent = set()
-    for f in (DATA_DIR / "projects").glob("*/reports/*.md"):
-        try:
-            r = parse_report(f)
-        except OSError:
-            continue
-        if r and re.search(r"audit", r["task"], re.I) and now - report_time(r) < days * 86400:
-            recent.add(sanitize(r["project"]))
-    return [n for n, m in load_manifests().items() if sanitize(n) not in recent and not m.get("archived") and not m.get("ask_first")]
-
-
-def pace_night_open():
-    """Open items (`- [ ]` lines) of ~/manager/night.md."""
+def pace_approved():
+    """[(file, text)] of the open work Andy approved: the open items of ~/manager/night.md, then the open lines of ~/manager/backlog.md tagged `[go]` (archived projects skipped)."""
+    out = []
     try:
-        return [l for l in (MANAGER_DIR / "night.md").read_text().splitlines() if re.match(r"\s*- \[ \]", l)]
+        out += [("night.md", t) for t in parse_night((MANAGER_DIR / "night.md").read_text())[0]]
     except OSError:
-        return []
-
-
-def pace_backlog(n=3):
-    """The next `n` open items of ~/manager/backlog.md (`- [ ] project: task (added date)`, top = next), skipping archived projects."""
+        pass
     try:
         lines = (MANAGER_DIR / "backlog.md").read_text().splitlines()
     except OSError:
-        return []
+        return out
     mans = load_manifests()
-    out = []
     for l in lines:
         m = re.match(r"\s*- \[ \]\s*(.+)", l)
-        if not m:
-            continue
-        proj = m.group(1).split(":", 1)[0].strip()
-        if (mans.get(proj) or {}).get("archived"):
-            continue
-        out.append(m.group(1).strip())
-        if len(out) == n:
-            break
+        if m and "[go]" in m.group(1):
+            t = re.sub(r"\s*\[go\]\s*", " ", m.group(1)).strip()
+            if not (mans.get(t.split(":", 1)[0].strip()) or {}).get("archived"):
+                out.append(("backlog.md", t))
     return out
 
 

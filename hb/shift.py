@@ -7,11 +7,11 @@ SHIFT_USAGE_EVERY = 300     # listen checks five_hour usage this often while a s
 NIGHT_LABEL = "night"
 SHIFT_PROMPTS = {
     ("afternoon", "start"): "[shift] Afternoon shift started ({w}). Follow the Afternoon shift section of your role: prepare the night list so it needs no decisions "
-                            "(proposals, designs, research, questions in cards). Andy is winding down: don't wait on him.",
-    ("afternoon", "stop"): "[shift] Afternoon shift over ({why}): finish the current step, then do the night prep: post the one question card \"Tonight's list\" "
+                            "(proposals, designs, research, questions in Talk). Andy is winding down: don't wait on him.",
+    ("afternoon", "stop"): "[shift] Afternoon shift over ({why}): finish the current step, then do the night prep: send the one Talk question \"Tonight's list\" (`dashbeam say --ask`) "
                            "(what you need for each night item, with the default you'll use if he doesn't answer). Then idle.",
     ("night", "start"): "[shift] Night shift started ({w}). Follow the Night shift section of your role. Andy is asleep: never ask, skip what has no answer.",
-    ("night", "stop"): "[shift] Night shift over ({why}): finish the current step, start nothing new, write the morning card. Then idle.",
+    ("night", "stop"): "[shift] Night shift over ({why}): finish the current step, start nothing new, send the morning report in Talk. Then idle.",
 }
 
 

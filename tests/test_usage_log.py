@@ -3,6 +3,7 @@ import json
 import tempfile
 import time
 from pathlib import Path
+from unittest import mock
 import unittest
 
 from common import hb
@@ -84,6 +85,7 @@ class UsageLog(unittest.TestCase):
         self.assertIn("no running week", "\n".join(hb.usage_week_report(rows=make_rows(), now=RESET + 60)))
         self.assertIn("running", "\n".join(hb.usage_week_report(rows=make_rows(), now=RESET - 3600)))
 
+    @mock.patch.object(hb, "pace_approved", lambda: [("night.md", "x")])
     def test_pace_nudge_says_the_measured_number(self):
         now = START + 3.5 * 86400
         rl = {"at": now - 30, "five_hour": {"used_percentage": 10, "resets_at": now + 3 * H}, "seven_day": {"used_percentage": 20, "resets_at": RESET}}

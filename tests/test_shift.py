@@ -193,7 +193,7 @@ class Shift(unittest.TestCase):
         hb.shift_stop("afternoon", "17:30", dry_run=True, say=out.append)
         print("\n" + "\n----\n".join(out))
         self.assertIsNone(hb.shift_running())                 # a dry run records nothing
-        self.assertEqual(out[2], "[shift] Night shift over (06:00): finish the current step, start nothing new, write the morning card. Then idle.")
+        self.assertEqual(out[2], "[shift] Night shift over (06:00): finish the current step, start nothing new, send the morning report in Talk. Then idle.")
         self.assertIn("Tonight's list", out[-1])
 
     def test_units(self):

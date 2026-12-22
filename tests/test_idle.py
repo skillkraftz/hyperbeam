@@ -118,7 +118,6 @@ class Idle(unittest.TestCase):
         p = hb.project_json("proj", self.man, str(self.proj), set(), None)
         self.assertIs(p["archived"], True)
         self.assertIs(hb.project_json("x", {}, "/nonexistent", set(), None)["archived"], False)
-        self.assertNotIn("proj", hb.pace_unaudited(time.time()))
 
     def test_archive_and_unarchive_edit_the_manifest(self):
         m = self.tmp / "m"
