@@ -177,7 +177,9 @@ def hook_command(state, stop=False, notification=False, prompt=False):
     The Notification hook leaves an idle notice alone (`idle_prompt`: Claude only sat waiting after Stop; the state stays "finished")."""
     idle = " && ! grep -q idle_prompt" if notification else ""
     if stop:                    # a worker's Stop goes through `_worker-report`: it checks the session first (a nested `claude -p` inherits HB_WORKER), then writes state and report
-        return f'[ -n "$HB_PROJECT" ] && [ -d "$HB_STATE" ] && {{ [ -n "$HB_WORKER" ] && {SELF} _worker-report || echo "{state}" > "$HB_STATE/claude"; }}; exit 0'
+        # the manager's Stop: its answer to a [listener] paste goes to the phone, detached (the hook does not wait for it)
+        reply = f'[ "$HB_PROJECT" = {MENU} ] && [ -z "$HB_WORKER" ] && {{ in=$(cat); printf %s "$in" | setsid -f {SELF} _listen-reply >/dev/null 2>&1; }}'
+        return f'[ -n "$HB_PROJECT" ] && [ -d "$HB_STATE" ] && {{ [ -n "$HB_WORKER" ] && {SELF} _worker-report || echo "{state}" > "$HB_STATE/claude"; }}; {reply}; exit 0'
     rec = f'; [ -z "$HB_WORKER" ] || {SELF} _worker-prompt' if prompt else ""     # the first prompt of a worker records its Claude's session id
     return f'[ -n "$HB_PROJECT" ] && [ -d "$HB_STATE" ]{idle} && {{ echo "{state}" > "$HB_STATE/claude"{rec}; }}; exit 0'
 

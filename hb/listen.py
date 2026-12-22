@@ -1,7 +1,10 @@
 # hyperbeam, part 'listen': `hyperbeam listen`, the phone's queue (~/manager/queue.jsonl; memos.md until it exists) and comments on planbeam (Vikunja) tickets are pasted into the manager's
-# main pane (`listen_target`; "second" = a second Claude pane), when its Claude is idle with an empty input box (decision 2026-12-04-listener). Runs in the namespace of the `hyperbeam` script: no imports of its own.
-LISTEN_POLL = 30
-LISTEN_ITEM_MAX = 1500
+# main pane (`listen_target`; "second" = a second Claude pane), when its Claude is idle with an empty input box (decision 2026-12-04-listener); the final message of the
+# turn such a paste started is posted back to where Andy wrote (`_listen-reply`, run by the Stop hook; decision 2026-12-22-listener-answers-reach-the-phone). Runs in the namespace of the `hyperbeam` script: no imports of its own.
+LISTEN_POLL = 30         # planbeam comments, usage, idle stop and the rest
+LISTEN_TICK = 1          # seconds between looks at queue.jsonl's size and mtime
+LISTEN_RETRY = 2         # seconds between looks at a busy manager pane while a queue item waits
+LISTEN_ITEM_MAX = 20000  # characters of one item: a safety limit, far above any real message
 LISTEN_WEB = "https://xps-1.tail9babd7.ts.net:10000"
 LISTEN_UNIT = "hyperbeam-listen.service"
 LISTEN_MANAGER_USER = "claude"     # the planbeam account the manager's token posts as: its comments (comment author field) are never items
@@ -75,7 +78,7 @@ def queue_line(q):
         head = "voice memo"
     else:
         head = (src or "memo") + (f" ({ref})" if ref else "")
-    return f"[{q['id']}] {head}: " + listen_clip(str(q.get("text", ""))).replace("\n", "\n  ")
+    return f"[{q['id']}] {head}: " + listen_clip(str(q.get("text", "")), f"~/manager/queue.jsonl under id {q['id']}").replace("\n", "\n  ")
 
 
 def strip_html(s):
@@ -115,8 +118,8 @@ def planbeam_comments(get=vikunja_get):
 
 
 def listen_collect(memos_file, comments_fn, state, queue_file=None):
-    """-> (new memos [(hash, text)], new comments [dict], errors [str], new queue items [dict]). The queue file (queue_file, if it exists) replaces memos.md. The first time
-    the planbeam side runs, the comments that exist are marked delivered, not sent."""
+    """-> (new memos [(hash, text)], new comments [dict], errors [str], new queue items [dict]). The queue file (queue_file, if it exists) replaces memos.md.
+    comments_fn None: planbeam is not asked. The first time the planbeam side runs, the comments that exist are marked delivered, not sent."""
     errs, memos, comments, queue = [], [], [], []
     try:
         if queue_file and Path(queue_file).exists():
@@ -127,6 +130,8 @@ def listen_collect(memos_file, comments_fn, state, queue_file=None):
         pass
     except OSError as e:
         errs.append(f"memos: {e}")
+    if comments_fn is None:
+        return memos, comments, errs, queue
     try:
         allc = comments_fn()
         if not state["seeded"]:
@@ -138,8 +143,11 @@ def listen_collect(memos_file, comments_fn, state, queue_file=None):
     return memos, comments, errs, queue
 
 
-def listen_clip(s):
-    return s if len(s) <= LISTEN_ITEM_MAX else s[:LISTEN_ITEM_MAX] + " [...]"
+def listen_clip(s, where):
+    """The whole text; over LISTEN_ITEM_MAX it is cut and ends with a line saying how much is missing and where the full text is."""
+    if len(s) <= LISTEN_ITEM_MAX:
+        return s
+    return s[:LISTEN_ITEM_MAX] + f"\n[cut here: {len(s) - LISTEN_ITEM_MAX} more characters are missing; the full text is in {where}]"
 
 
 def listen_message(memos, comments, queue=()):
@@ -148,9 +156,9 @@ def listen_message(memos, comments, queue=()):
     for q in queue:
         out.append(queue_line(q))
     for _, t in memos:
-        out.append("memo: " + listen_clip(t).replace("\n", "\n  "))
+        out.append("memo: " + listen_clip(t, "~/manager/memos.md").replace("\n", "\n  "))
     for c in comments:
-        out.append(f"ticket comment in {c.get('project', 'Life')} on task {c['task']} \"{c['title']}\" ({LISTEN_WEB}/tasks/{c['task']}): " + listen_clip(c["text"]).replace("\n", "\n  "))
+        out.append(f"ticket comment in {c.get('project', 'Life')} on task {c['task']} \"{c['title']}\" ({LISTEN_WEB}/tasks/{c['task']}): " + listen_clip(c["text"], f"the comments of task {c['task']}").replace("\n", "\n  "))
     return "\n".join(out) + "\n\nHandle these per the manager role (Listener section)" + (": mark each queue item handled with `dashbeam queue done ID`." if queue else ".")
 
 
@@ -182,9 +190,12 @@ def pane_ready(pane):
 
 
 def paste_to(pane, text):
-    tmux("set-buffer", "-b", "hb-listen", "--", text.strip())
+    text = text.strip()
+    sock = os.environ.get("HB_TMUX_SOCKET")
+    # load-buffer from stdin: `set-buffer TEXT` fails ("command too long") from about 16 KB, tmux's message size
+    subprocess.run(["tmux", *(["-L", sock] if sock else []), "load-buffer", "-b", "hb-listen", "-"], input=text, text=True, capture_output=True, check=True)
     tmux("paste-buffer", "-p", "-d", "-b", "hb-listen", "-t", pane)
-    time.sleep(0.5)
+    time.sleep(0.5 + min(len(text) / 20000, 3))              # let Claude's input take the paste before Enter
     tmux("send-keys", "-t", pane, "Enter")
 
 
@@ -215,7 +226,12 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
             listen_log(f"{len(queue)} queue items, {len(memos)} memos, {len(comments)} comments waiting: the manager pane is " + ("busy or has typing in it" if pane else "not there"))
         return False                 # no manager pane, or busy / typing: next poll
     state.pop("waiting_logged", None)
-    paste_to(pane, msg)
+    turn = listen_turn_save(memos, comments, queue)          # before the paste: a fast turn's Stop hook looks for it
+    try:
+        paste_to(pane, msg)
+    except Exception:
+        turn.unlink(missing_ok=True)
+        raise
     state["memos"] += [h for h, _ in memos]
     state["comments"] += [c["id"] for c in comments]
     state["queue"] += [str(q["id"]) for q in queue]
@@ -223,6 +239,159 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
     listen_save(state)
     listen_log(f"delivered {len(queue)} queue items, {len(memos)} memos, {len(comments)} comments to {pane}")
     return True
+
+
+# ---------- the answer goes back to where Andy wrote: one small file per paste, taken by the Stop hook of the turn that paste started ----------
+def listen_turns_dir():
+    return DATA_DIR / "listen-turns"
+
+
+def listen_turn_save(memos, comments, queue):
+    """Record a paste: {at, marks (texts the paste contains, to recognise the turn's prompt), talk: [queue ids, None for a memos.md line], tasks: [N]}. -> the file.
+    Files older than two days go."""
+    talk, tasks = [None] * len(memos), [int(c["task"]) for c in comments]
+    for q in queue:
+        m = re.fullmatch(r"task:(\d+)", str(q.get("ref") or ""))
+        if m:
+            tasks.append(int(m.group(1)))
+        else:
+            talk.append(str(q["id"]))
+    d = listen_turns_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for f in d.iterdir():
+        if now - f.stat().st_mtime > 2 * 86400:
+            f.unlink(missing_ok=True)
+    f = d / f"{time.time_ns()}.json"
+    f.write_text(json.dumps({"at": now, "marks": [f"[{q['id']}]" for q in queue] + [f"/tasks/{c['task']})" for c in comments], "talk": talk, "tasks": sorted(set(tasks))}))
+    return f
+
+
+def turn_prompt(transcript):
+    """(text, time) of the prompt that started the conversation's last turn, or None when that was not a prompt typed or pasted in an interactive Claude: a notice (a finished
+    background task) starts a turn of its own, and a `claude -p` is never the manager."""
+    last = None
+    for line in Path(transcript).read_text(errors="replace").splitlines():
+        if '"user"' not in line:
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if o.get("type") == "user" and not (o.get("isSidechain") or o.get("isMeta") or o.get("isCompactSummary")) and (_user_text(o) or "").strip():
+            last = o
+    if not last or not is_human_prompt(last) or str(last.get("entrypoint") or "").startswith("sdk"):
+        return None
+    try:
+        at = datetime.datetime.fromisoformat(last["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, AttributeError, ValueError):
+        at = time.time()
+    return _user_text(last), at
+
+
+def listen_turn_take(text, at):
+    """The recorded paste that is this prompt (its newest record not after `at`), taken so that a second Stop finds nothing. Claude Code wraps a paste in <pasted_content> tags,
+    so the header may stand a little into the text. None: the turn was not started by a [listener] paste."""
+    if "[listener]" not in text[:200]:
+        return None
+    found = None
+    try:
+        files = sorted(listen_turns_dir().glob("*.json"), reverse=True)
+    except OSError:
+        return None
+    for f in files:
+        try:
+            rec = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if rec["at"] <= at + 2 and all(m in text for m in rec["marks"]):
+            try:
+                f.rename(f.with_suffix(".taken"))            # one Stop wins
+            except FileNotFoundError:
+                continue
+            found = found or rec                             # older ones with the same marks never became a turn: taken too
+    return found
+
+
+def answered_in_talk(since):
+    """The ids answered with `dashbeam say --to ID` since then (reply_to in ~/manager/talk.jsonl)."""
+    out = set()
+    try:
+        lines = (MANAGER_DIR / "talk.jsonl").read_text().splitlines()
+    except OSError:
+        return out
+    for l in lines:
+        try:
+            r = json.loads(l)
+            if r.get("reply_to") and datetime.datetime.fromisoformat(r["at"]).timestamp() >= int(since):
+                out.add(str(r["reply_to"]))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def answered_on_task(task, since, get=vikunja_get):
+    """Did the manager's account comment on the ticket since then? (dashbeam posts Andy's own comments too, with an `Andy (...)` prefix: those are not answers.)"""
+    cfg = tomllib.loads(Path(os.environ.get("PLANBEAM_CONFIG") or Path.home() / ".config/planbeam/config.toml").read_text())
+    for c in get(cfg, f"/tasks/{task}/comments") or []:
+        if str((c.get("author") or {}).get("username", "")).lower() != LISTEN_MANAGER_USER or strip_html(c.get("comment", "")).lower().startswith("andy ("):
+            continue
+        try:
+            if datetime.datetime.fromisoformat(c["created"].replace("Z", "+00:00")).timestamp() >= int(since):
+                return True
+        except (KeyError, ValueError, AttributeError):
+            continue
+    return False
+
+
+def listen_post(cmd, text):
+    r = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=60)
+    if r.returncode:
+        raise RuntimeError(f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}")
+
+
+def listen_reply(hook, post=listen_post, get=vikunja_get):
+    """The manager's turn ended (`hook`: the Stop hook's input). If a [listener] paste started it, post its final message: one Talk message to the newest item without a ticket,
+    one `manager: ` comment per ticket; not where the manager already answered during the turn. -> the places posted to."""
+    tp = hook.get("transcript_path")
+    prompt = turn_prompt(tp) if tp else None
+    rec = listen_turn_take(*prompt) if prompt else None
+    if not rec:
+        return []
+    msg = str(hook.get("last_assistant_message") or "").strip()
+    if not msg and "last_assistant_message" not in hook:     # an older Claude Code: from the conversation file
+        msg = last_assistant_message(tp).strip()
+    if not msg:
+        return []
+    done, answered = [], answered_in_talk(rec["at"])
+    jobs = [(f"talk {i or '(memo)'}", ["dashbeam", "say", *(["--to", i] if i else []), "-"], msg) for i in [i for i in rec["talk"] if i not in answered][-1:]]
+    for n in rec["tasks"]:
+        try:
+            if answered_on_task(n, rec["at"], get):
+                continue
+        except Exception as e:
+            listen_log(f"reply: comments of task {n} not read ({e}); posting anyway")
+        jobs.append((f"task {n}", ["planbeam", "comment", str(n), "-"], "manager: " + msg))
+    for where, cmd, text in jobs:
+        try:
+            post(cmd, text)
+            done.append(where)
+        except Exception as e:
+            listen_log(f"reply: not posted to {where}: {e}")
+    if done:
+        listen_log("reply: the manager's answer posted to " + ", ".join(done))
+    return done
+
+
+def cmd_listen_reply(_):
+    """Run detached by the Stop hook of the manager's session (hook_command): never a worker, never an error the hook would show."""
+    if os.environ.get("HB_WORKER") or os.environ.get("HB_PROJECT") != MENU:
+        return 0
+    try:
+        listen_reply(json.loads(sys.stdin.read() or "{}"))
+    except Exception as e:
+        listen_log(f"reply: {e}")
+    return 0
 
 
 LISTEN_WRAP_MSG = ("[context] This conversation is over 100k tokens. Wrap up now: do the wrap-up steps (notes, now.md, handoff.md, commit), "
@@ -321,8 +490,36 @@ def listen_compact(now=None):
     return done
 
 
+def listen_queue_file():
+    return Path.home() / "manager" / "queue.jsonl"
+
+
+def listen_fast(st, now=None, queue_file=None):
+    """Between two polls: has queue.jsonl changed (one stat)? A new item is pasted at once if the manager is ready, else tried again every LISTEN_RETRY s with only a look at the pane.
+    `st` is the loop's memory {sig, waiting, retry}. -> True if something was delivered."""
+    now = time.monotonic() if now is None else now
+    f = queue_file or listen_queue_file()
+    waiting = lambda: bool(listen_collect(os.devnull, None, listen_load(), f)[3])
+    try:
+        s = f.stat()
+        sig = (s.st_mtime_ns, s.st_size)
+    except OSError:
+        return False
+    if sig != st.get("sig"):
+        st.update(sig=sig, waiting=waiting(), retry=0)
+    if not st["waiting"] or now < st["retry"]:
+        return False
+    st["retry"] = now + LISTEN_RETRY
+    pane = listen_pane()
+    if not pane or not pane_ready(pane):
+        return False
+    done = listen_once(comments_fn=None, queue_file=f)
+    st["waiting"] = waiting()
+    return done
+
+
 def cmd_listen(a):
-    """hyperbeam listen [--once] [--dry-run] [--install]: poll memos.md and planbeam every 30 s and paste what is new into the second manager."""
+    """hyperbeam listen [--once] [--dry-run] [--install]: paste what is new in the queue (looked at every second) and on planbeam (every 30 s) into the manager's pane."""
     if a.install:
         return listen_install()
     if a.dry_run:
@@ -339,7 +536,7 @@ def cmd_listen(a):
         listen_once()
         return 0
     listen_log("started")
-    usage_at = 0
+    usage_at, fast = 0, {}
     while True:
         try:
             listen_once()
@@ -370,7 +567,13 @@ def cmd_listen(a):
             shift_stop_retry()
         except Exception as e:
             listen_log(f"shift stop retry: {e}")
-        time.sleep(LISTEN_POLL)
+        end = time.monotonic() + LISTEN_POLL
+        while time.monotonic() < end:
+            time.sleep(LISTEN_TICK)
+            try:
+                listen_fast(fast)
+            except Exception as e:
+                listen_log(f"queue: {e}")
 
 
 def listen_install():

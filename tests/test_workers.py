@@ -235,7 +235,7 @@ class Workers(unittest.TestCase):
     def test_wait_prints_the_report_of_a_finished_worker_and_times_out_on_a_busy_one(self):
         self.sessions.add("claude-proj")
         wd = hb.worker_dir("proj")
-        (wd / "started.json").write_text(json.dumps({"time": 0}))
+        (wd / "started.json").write_text(json.dumps({"time": 0, "prompted": 1}))
         (wd / "claude").write_text("working\n")
         with redirect_stdout(io.StringIO()):
             self.assertEqual(hb.cmd_wait(types.SimpleNamespace(names=["proj"], timeout=1)), 1)
@@ -273,7 +273,7 @@ class Workers(unittest.TestCase):
     def worker(self, state):
         self.sessions.add("claude-proj")
         wd = hb.worker_dir("proj")
-        (wd / "started.json").write_text(json.dumps({"time": 0}))
+        (wd / "started.json").write_text(json.dumps({"time": 0, "prompted": 1}))
         (wd / "claude").write_text(state)
         for k, v in (("WAIT_POLL", 0.05), ("BLOCKED_GRACE", 0.3)):
             self.addCleanup(setattr, hb, k, getattr(hb, k))
