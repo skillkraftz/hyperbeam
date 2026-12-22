@@ -1,6 +1,7 @@
 """hyperbeam pace: the weekly line, the 48 h rule, spare nudges, the shift stop thresholds, stale data. Fake clock, fake files, fake paste and say. Runs in the lab."""
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -24,6 +25,15 @@ def rl(five=None, week=None, age=60, t=NOW):
 
 
 class Pace(unittest.TestCase):
+    def setUp(self):
+        """One approved item is open, unless a test says otherwise."""
+        self.mgr = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.mgr, ignore_errors=True)
+        (self.mgr / "backlog.md").write_text("- [ ] alpha: the approved thing [go]\n")
+        for p in (mock.patch.object(hb, "MANAGER_DIR", self.mgr), mock.patch.object(hb, "load_manifests", lambda: {"alpha": {}, "old": {"archived": True}})):
+            p.start()
+            self.addCleanup(p.stop)
+
     def run_pace(self, data, st=None, ready=True, now=NOW):
         self.pasted, self.said, self.out = [], [], []
         st = {} if st is None else st
@@ -57,7 +67,7 @@ class Pace(unittest.TestCase):
         _, st = self.run_pace(self.wk(35, 0.5))                      # line 50, 15 points spare
         self.assertEqual(len(self.pasted), 1)
         self.assertIn("[pace] week 35% used, line 50%: ~15 points spare ≈ 1 full windows; reset ", self.pasted[0])
-        self.assertIn("night.md open items first", self.pasted[0])
+        self.assertIn("Approved and open: backlog.md: alpha: the approved thing.", self.pasted[0])
         self.assertEqual(self.said, [])
 
     def test_spare_threshold(self):
@@ -117,32 +127,32 @@ class Pace(unittest.TestCase):
         self.run_pace(self.wk(20, 0.5), st)
         self.assertEqual(len(self.pasted), 1)
 
-    def test_unaudited(self):
-        with tempfile.TemporaryDirectory() as d:
-            rep = Path(d) / "projects" / "alpha-1" / "reports"
-            rep.mkdir(parents=True)
-            fin = time.strftime("%Y-%m-%d %H:%M", time.localtime(NOW - 2 * 86400))
-            (rep / "a.md").write_text(f"# Audit alpha read-only\n\n- project: alpha\n- started: -\n- finished: {fin}\n- branch: -\n- PR: -\n- transcript: -\n")
-            with mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: {"alpha": {}, "beta": {}}):
-                self.assertEqual(hb.pace_unaudited(NOW), ["beta"])
-                self.assertEqual(hb.pace_unaudited(NOW + 2 * 86400), ["alpha", "beta"])
+    def test_no_approved_work_no_nudge(self):
+        (self.mgr / "night.md").write_text("# Night list\n\n- [x] ticked\n\n## Done\n- [ ] an old line under Done\n")
+        (self.mgr / "backlog.md").write_text("- [ ] alpha: not approved\n- [x] alpha: finished [go]\n- [ ] old: archived one [go]\n")
+        r, st = self.run_pace(self.wk(20, 0.5))
+        self.assertEqual((r, self.pasted), ([], []))
+        self.assertNotIn("spare_info", st)
+        for f in ("night.md", "backlog.md"):
+            (self.mgr / f).unlink()
+        self.assertEqual(self.run_pace(self.wk(20, 0.5))[0], [])
+        self.run_pace(self.wk(72, 0.5))                              # the "slow down" warning does not depend on it
+        self.assertEqual(len(self.pasted), 1)
 
-    def test_backlog_and_ask_first(self):
-        mans = {"alpha": {}, "old": {"archived": True}, "ask": {"ask_first": True}}
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "backlog.md").write_text("- [x] alpha: done (added 12-01)\n- [ ] old: skip me (added 12-01)\n- [ ] alpha: one (added 12-02)\n"
-                                                "- [ ] alpha: two\n- [ ] alpha: three\n- [ ] alpha: four\n")
-            with mock.patch.object(hb, "MANAGER_DIR", Path(d)), mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: mans):
-                self.assertEqual(hb.pace_backlog(), ["alpha: one (added 12-02)", "alpha: two", "alpha: three"])
-                self.assertEqual(hb.pace_unaudited(NOW), ["alpha"])      # archived and ask_first skipped
-                self.run_pace(self.wk(35, 0.5))
-                self.assertIn("backlog items (~/manager/backlog.md): alpha: one (added 12-02); alpha: two; alpha: three, then read-only audits", self.pasted[0])
+    def test_only_approved_items_are_named(self):
+        (self.mgr / "night.md").write_text("- [ ] write the plan  (added 2026-12-22 by andy)\n\n## Done\n")
+        (self.mgr / "backlog.md").write_text("- [ ] alpha: not approved\n- [ ] alpha: approved one [go] (added 12-22)\n")
+        self.run_pace(self.wk(35, 0.5))
+        self.assertTrue(self.pasted[0].endswith(" Approved and open: night.md: write the plan  (added 2026-12-22 by andy); backlog.md: alpha: approved one (added 12-22)."), self.pasted[0])
+        for word in ("not approved", "audit"):
+            self.assertNotIn(word, self.pasted[0])
 
-    def test_backlog_empty_says_so(self):
-        with tempfile.TemporaryDirectory() as d:
-            with mock.patch.object(hb, "MANAGER_DIR", Path(d)), mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: {"ask": {"ask_first": True}}):
-                self.run_pace(self.wk(35, 0.5))
-                self.assertIn("Backlog empty: add to ~/manager/backlog.md.", self.pasted[0])
+    def test_long_items_and_long_lists_are_shortened(self):
+        (self.mgr / "backlog.md").write_text("".join(f"- [ ] alpha: {i} {'x' * 80} [go]\n" for i in range(7)))
+        self.run_pace(self.wk(35, 0.5))
+        self.assertIn("backlog.md: alpha: 0 " + "x" * 60 + "…; ", self.pasted[0])
+        self.assertTrue(self.pasted[0].endswith("; and 2 more."))
+        self.assertNotIn("alpha: 5", self.pasted[0])
 
     def test_spare_jump(self):
         resets = NOW + 0.5 * 7 * 86400
@@ -168,15 +178,6 @@ class Pace(unittest.TestCase):
         self.assertEqual(len(self.pasted), 1)
         self.run_pace(data, st, now=t + 60)                          # same again: quiet
         self.assertEqual(self.pasted, [])
-
-    def test_backlog_items_are_shortened(self):
-        long = "alpha: " + "x" * 80
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "backlog.md").write_text(f"- [ ] {long}\n")
-            with mock.patch.object(hb, "MANAGER_DIR", Path(d)), mock.patch.object(hb, "DATA_DIR", Path(d)), mock.patch.object(hb, "load_manifests", lambda: {"alpha": {}}):
-                self.run_pace(self.wk(35, 0.5))
-                # Item is 86 chars, shortened to 69 + "…" = 70 chars, so 62 x's after "alpha: "
-                self.assertIn("backlog items (~/manager/backlog.md): alpha: " + "x" * 62 + "…, then read-only audits", self.pasted[0])
 
     def test_week_over(self):
         _, st = self.run_pace(self.wk(72, 0.5))                      # line 50
