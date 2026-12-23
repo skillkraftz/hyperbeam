@@ -1166,6 +1166,28 @@ def empty_work_dirs():
     return sorted((p for p in WORK_ROOT.rglob("*") if p.is_dir() and not any(p.iterdir())), key=lambda p: -len(p.parts))
 
 
+def cmd_trust(a):
+    """hyperbeam trust [NAME|--all]: set Claude's trust and external-imports keys to true for projects with a manifest, also over an explicit false; prints what changed."""
+    mans = load_manifests()
+    if a.name:
+        if a.name not in mans:
+            sys.exit(f"hyperbeam trust: {a.name} has no manifest")
+        names = [a.name]
+    elif a.all:
+        names = sorted(mans)
+    else:
+        sys.exit("hyperbeam trust: give a project NAME or --all")
+    for n in names:
+        try:
+            path = known_path(n)
+        except Exception:
+            path = None
+        if not path or not Path(path).is_dir():
+            print(f"{n}: no folder, skipped")
+            continue
+        print(f"{n}: " + ("set" if trust_folder(path, force=True) else "already set (or the config could not be written)"))
+
+
 def cmd_tidy(a):
     """hyperbeam tidy [NAME] [--yes]: list (or with --yes delete) merged local and remote branches and clean merged worktrees under ~/.cache/hyperbeam-work."""
     if a.name:
