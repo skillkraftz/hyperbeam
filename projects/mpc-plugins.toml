@@ -1,0 +1,6 @@
+path = "~/projects/mpc-plugins"
+
+[commands]
+test = "uv run pytest -q"
+version = "uv run mpc-plugins version"
+help = "uv run mpc-plugins help"
