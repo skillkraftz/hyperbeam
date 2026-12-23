@@ -16,3 +16,6 @@ A brand-new project's first worker stopped at "Do you trust the files in this fo
 ## Rejected
 - A flag to skip the dialog: none exists for trust alone, and `--dangerously-skip-permissions` does not cover it.
 - Pre-trusting arbitrary paths: only folders hyperbeam manages.
+
+## Addendum 2026-12-23
+`trust_folder` also sets `hasClaudeMdExternalIncludesApproved` and `hasClaudeMdExternalIncludesWarningShown` ("Allow external CLAUDE.md file imports?": a project's CLAUDE.md imports hyperbeam's own RULES.md, outside the folder), for `work` (project and slot worktree), `start_session`, `new` and the manager. An explicit false is kept there; the one-time `hyperbeam trust [NAME|--all]` (manifest projects only) overrides it.

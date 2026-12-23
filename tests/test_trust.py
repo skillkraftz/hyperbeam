@@ -38,10 +38,37 @@ class Trust(unittest.TestCase):
         key = str(self.proj.resolve())
         self.f.write_text(json.dumps({"projects": {key: {"hasTrustDialogAccepted": False, "lastCost": 1}}}))
         hb.trust_folder(self.proj)
-        self.assertEqual(self.read()["projects"][key], {"hasTrustDialogAccepted": True, "lastCost": 1})
+        self.assertEqual(self.read()["projects"][key], {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesApproved": True, "hasClaudeMdExternalIncludesWarningShown": True, "lastCost": 1})
+
+    def test_import_keys_are_set_and_an_explicit_false_is_kept_but_trust_changes_it(self):
+        key = str(self.proj.resolve())
+        self.f.write_text(json.dumps({"projects": {key: {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesApproved": False}, "/other": {}}}))
+        self.assertTrue(hb.trust_folder(self.proj))                 # the warning-shown key was missing
+        e = self.read()["projects"][key]
+        self.assertIs(e["hasClaudeMdExternalIncludesApproved"], False)
+        self.assertIs(e["hasClaudeMdExternalIncludesWarningShown"], True)
+        self.assertFalse(hb.trust_folder(self.proj))
+        self.assertTrue(hb.trust_folder(self.proj, force=True))
+        self.assertIs(self.read()["projects"][key]["hasClaudeMdExternalIncludesApproved"], True)
+        self.assertEqual(self.read()["projects"]["/other"], {})
+
+    def test_trust_command_only_touches_projects_with_a_manifest(self):
+        other = self.d / "other"
+        other.mkdir()
+        self.f.write_text(json.dumps({"projects": {str(self.proj.resolve()): {"hasClaudeMdExternalIncludesApproved": False}}}))
+        saved = {k: getattr(hb, k) for k in ("load_manifests", "known_path")}
+        self.addCleanup(lambda: [setattr(hb, k, v) for k, v in saved.items()])
+        hb.load_manifests = lambda: {"proj": {}}
+        hb.known_path = lambda n: self.proj
+        hb.cmd_trust(types.SimpleNamespace(name=None, all=True))
+        d = self.read()["projects"]
+        self.assertIs(d[str(self.proj.resolve())]["hasClaudeMdExternalIncludesApproved"], True)
+        self.assertNotIn(str(other.resolve()), d)
+        with self.assertRaises(SystemExit):
+            hb.cmd_trust(types.SimpleNamespace(name="nope", all=False))
 
     def test_already_true_is_not_rewritten(self):
-        self.f.write_text(json.dumps({"projects": {str(self.proj.resolve()): {"hasTrustDialogAccepted": True}}}))
+        self.f.write_text(json.dumps({"projects": {str(self.proj.resolve()): {k: True for k in hb.TRUST_KEYS}}}))
         os.utime(self.f, (1, 1))
         before = self.f.stat()
         self.assertFalse(hb.trust_folder(self.proj))

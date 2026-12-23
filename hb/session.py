@@ -158,10 +158,15 @@ def claude_json_path():
     return Path(d).expanduser() / ".claude.json" if d else Path.home() / ".claude.json"
 
 
-def trust_folder(path):
-    """Set projects["<abs path>"].hasTrustDialogAccepted = true in Claude's config, so a Claude started there (a new project's first session or worker) does not stop at
-    "Do you trust the files in this folder?". Only that key, only when it is not already true; written via a temp file + rename with the file's mode. Missing or
-    unreadable file, or any error: skip quietly (never breaks work/open). Callers pass folders hyperbeam manages only. Returns True if it wrote."""
+TRUST_KEYS = ("hasTrustDialogAccepted", "hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown")
+
+
+def trust_folder(path, force=False):
+    """In Claude's config set projects["<abs path>"].hasTrustDialogAccepted, hasClaudeMdExternalIncludesApproved and hasClaudeMdExternalIncludesWarningShown to true, so a
+    Claude started there (a new project's first session or worker) does not stop at "Do you trust the files in this folder?" or "Allow external CLAUDE.md file imports?"
+    (the project's CLAUDE.md imports hyperbeam's own RULES.md). Only those keys, only the ones that are not already true; an explicit false of the two import keys is kept unless force
+    (`hyperbeam trust`); written via a temp file + rename with the file's mode. Missing or unreadable file, or any error: skip quietly (never breaks work/open).
+    Callers pass folders hyperbeam manages only. Returns True if it wrote."""
     tmp = None
     try:
         f = claude_json_path().resolve()               # a symlinked config stays a symlink: the rename replaces the target
@@ -169,9 +174,15 @@ def trust_folder(path):
         data = json.loads(f.read_text())
         if not isinstance(data, dict) or not isinstance(data.get("projects", {}), dict):
             return False
-        if data.get("projects", {}).get(key, {}).get("hasTrustDialogAccepted") is True:
+        cur = data.get("projects", {}).get(key, {})
+        if not isinstance(cur, dict):
             return False
-        data.setdefault("projects", {}).setdefault(key, {})["hasTrustDialogAccepted"] = True
+        todo = [k for k in TRUST_KEYS if cur.get(k) is not True and (force or k == TRUST_KEYS[0] or k not in cur)]
+        if not todo:
+            return False
+        ent = data.setdefault("projects", {}).setdefault(key, {})
+        for k in todo:
+            ent[k] = True
         tmp = f.with_name(f".{f.name}.hb-{os.getpid()}")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)     # the file holds account data: never readable by others, not even briefly
         with os.fdopen(fd, "w") as w:
@@ -222,6 +233,7 @@ def manager_cmd(cont=False, prompt=None):
     """The manager's Claude: the manager_model, never plan mode, never skip-permissions (the folder's settings deny edits under ~/projects), all of ~/projects readable.
     The role (manager/CLAUDE.md of the running hyperbeam, the installed copy) is read at every start with --append-system-prompt-file, so Merge + update changes it.
     cont: continue the last conversation in ~/manager, a fresh one if there is none."""
+    trust_folder(MANAGER_DIR)
     role = shlex.quote(str(HERE / "manager" / "CLAUDE.md"))
     base = f"claude --model {cfg_get('manager_model')} --effort {cfg_get('claude_effort')} --append-system-prompt-file {role}"
     tail = f" --add-dir {shlex.quote(str(ROOT))}"
