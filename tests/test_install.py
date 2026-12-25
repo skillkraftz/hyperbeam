@@ -143,6 +143,11 @@ class StartingClaude(unittest.TestCase):
 
 
 class GoToolBuild(unittest.TestCase):
+    def setUp(self):
+        saved = os.environ.pop("HB_LAB", None)           # `cmd_tool` refuses inside the lab (HB_LAB=1); these tests run it with a fake tools folder
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, "HB_LAB", saved)
+
     def test_a_missing_go_is_a_message_not_a_traceback(self):
         tools = Path(tempfile.mkdtemp())
         (tools / "t").mkdir()

@@ -5,6 +5,6 @@ port = 3100
 # no services: hyperbeam is a script, nothing to keep running
 
 [commands]
-test = "uv run --quiet --with textual python3 -m unittest discover -s tests"
+test = "uv run --quiet --with textual python3 tests/run.py"
 install = "bash install.sh"
 update = "hyperbeam update"

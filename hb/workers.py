@@ -860,6 +860,60 @@ def stuck_workers(name):
     return [{"worker": spec, "why": detail} for spec, st, detail in states if st == "blocked"]
 
 
+def human_size(n):
+    for u in ("B", "KB", "MB", "GB"):
+        if n < 1000 or u == "GB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+        n /= 1000
+
+
+def dir_size(d):
+    """Bytes on disk under d (`du`, the worktree's .venv and node_modules included); 0 when it cannot be read."""
+    r = subprocess.run(["du", "-sB1", "--", str(d)], capture_output=True, text=True)
+    try:
+        return int(r.stdout.split()[0])
+    except (IndexError, ValueError):
+        return 0
+
+
+def worktree_state(d, b):
+    """(why it is still there, removable): one `git status` per worktree. Dirty beats unpushed beats unmerged; removable = clean and nothing only local
+    (a branch that is not merged is removable when it is pushed: the PR has it)."""
+    rc, st, _ = _g(d, "status", "--porcelain")
+    if st:
+        return f"dirty: {len(st.splitlines())} files", False
+    n = _g(d, "rev-list", "--count", "HEAD", "--not", "--remotes")[1]
+    if n not in ("0", ""):
+        return f"not pushed: {n} commits on no remote branch", False
+    if not b:
+        return "no branch (detached HEAD)", True
+    main = _g(d, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")[1] or "origin/main"
+    if _g(d, "merge-base", "--is-ancestor", "HEAD", main)[0] != 0:
+        return f"branch {b} not merged", True
+    return f"branch {b} merged, clean", True
+
+
+def clean_orphan_worker_dirs(names, run_set):
+    """The `worker-LABEL` state folders of slot workers whose tmux session is gone: removed when the slot's report exists (`reports/*@LABEL.md`), listed
+    when it does not. -> ([removed dirs], [kept dirs])."""
+    gone, kept = [], []
+    for n in names:
+        try:
+            dirs = sorted(d for d in project_dir(n).glob("worker-*") if d.is_dir())
+        except OSError:
+            continue
+        for d in dirs:
+            label = d.name[len("worker-"):]
+            if not label or worker_sess(f"{n}:{label}") in run_set:
+                continue
+            if any(reports_dir(n).glob(f"*@{label}.md")):
+                shutil.rmtree(d, ignore_errors=True)
+                gone.append(d)
+            else:
+                kept.append(d)
+    return gone, kept
+
+
 def cmd_status(a):
     """hyperbeam status: which project sessions run, and each worker's state. --json: one object per project (dashbeam's Projects tab)."""
     if getattr(a, "json", False):
@@ -880,13 +934,26 @@ def cmd_status(a):
                 rec, port = svc_records(n).get(sv["name"]), svc_port(man, sv)
                 if rec and port and port_open(port):
                     print(f"  {sv['name']}: started by {rec.get('by')}, idle {fmt_age(now - rec.get('seen', now))}" + (", kept running" if man.get("keep_running") else ""))
-    for r in scan():                                        # worktrees under ~/.cache/hyperbeam-work of a project with no worker running
+    rows = scan()
+    gone, kept = clean_orphan_worker_dirs([r["name"] for r in rows], run_set)
+    for d in gone:
+        print(f"removed worker state {d} (its session is gone, its report exists)")
+    for d in kept:
+        print(f"orphan worker state {d}: its session is gone and it has no report; look: ls {d}")
+    stale = []                                              # worktrees under ~/.cache/hyperbeam-work of a project with no worker running
+    for r in rows:
         if r.get("git") and (Path(r["path"]) / ".git").exists():
             live = live_slot_worktrees(r["name"]) if worker_sess(r["name"]) in run_set or running_slots(r["name"]) else set()
             for d, b in work_worktree_info(r["path"]):
                 if worker_sess(r["name"]) in run_set or str(d) in live:
                     continue
-                print(f"stale worktree: {d} ({r['name']}, {b or 'detached'}; no worker running)")
+                stale.append((r["name"], d, b))
+    with cf.ThreadPoolExecutor(8) as ex:                    # one git status and one du per worktree, side by side
+        facts = list(ex.map(lambda x: (worktree_state(x[1], x[2])[0], dir_size(x[1])), stale))
+    for (name, d, b), (why, size) in zip(stale, facts):
+        print(f"stale worktree: {d} ({name}, {b or 'detached'}; no worker running; {why}; {human_size(size)})")
+    for r in rows:
+        if r.get("git") and (Path(r["path"]) / ".git").exists():
             for d in ([] if worker_sess(r["name"]) in run_set else other_worktrees(r["path"])):
                 print(f"left in place: {d} ({r['name']}; outside ~/.cache/hyperbeam-work)")
     return 0
@@ -1051,6 +1118,38 @@ def parse_report(f):
                 pr=field("PR"), transcript=field("transcript"), commits=0 if c in ("", "none") else len(c.splitlines()))
 
 
+def cached_transcript_stats(paths):
+    """{path: transcript_stats(path)} for the paths, parsing only the files whose mtime or size changed since the last run (`transcript-stats.json` in the data folder)."""
+    f = DATA_DIR / "transcript-stats.json"
+    try:
+        cache = json.loads(f.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    out, fresh = {}, {}
+    for p in set(paths):
+        try:
+            stt = os.stat(p)
+        except OSError:
+            out[p] = None
+            continue
+        key = [stt.st_mtime_ns, stt.st_size]
+        c = cache.get(p)
+        if c and c[0] == key:
+            out[p] = tuple(c[1]) if c[1] else None
+        else:
+            out[p] = transcript_stats(p)
+        fresh[p] = [key, list(out[p]) if out[p] else None]
+    if fresh != cache:
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(fresh))
+            tmp.replace(f)
+        except OSError:
+            pass
+    return out
+
+
 REFACTOR_WORDS = re.compile(r"refactor|cleanup|clean-up|audit", re.I)
 
 
@@ -1081,8 +1180,9 @@ def cmd_reports(a):
     if a.since:
         reps = [r for r in reps if r["finished"][:10] >= a.since]
     runs = read_lab_runs()
+    stats = cached_transcript_stats([r["transcript"] for r in reps if r["transcript"] not in ("", "-")])
     for r in reps:
-        r["stats"] = transcript_stats(r["transcript"]) if r["transcript"] not in ("", "-") else None
+        r["stats"] = stats.get(r["transcript"])
         try:
             t0 = datetime.datetime.strptime(r["started"], "%Y-%m-%d %H:%M:%S").isoformat() if r["started"] != "-" else None
         except ValueError:
@@ -1117,12 +1217,13 @@ def _g(path, *a):
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
-def tidy_plan(path, worktrees_only=False, only=None):
+def tidy_plan(path, worktrees_only=False, only=None, fetch=True):
     """What can go in one repo: {"local": [...], "remote": [...], "worktrees": [(dir, branch)], "skipped": [(what, why)], "main": ref}.
     Merged means an ancestor of origin/<default branch> (squash merges are not detected, so those stay). Nothing is deleted here.
     `only` (a set of branch names): worktrees of other branches are not looked at (`close`: only the closing worker's own)."""
     plan = dict(local=[], remote=[], worktrees=[], skipped=[], main=None)
-    _g(path, "fetch", "-q", "--prune", "origin")
+    if fetch:
+        _g(path, "fetch", "-q", "--prune", "origin")
     rc, head, _ = _g(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     default = head.split("/", 1)[1] if rc == 0 and "/" in head else "main"
     main = f"origin/{default}"
@@ -1152,9 +1253,8 @@ def tidy_plan(path, worktrees_only=False, only=None):
             if root in d.resolve().parents and (only is None or b in only):
                 if not b:
                     plan["skipped"].append((str(d), "worktree on a detached HEAD"))
-                elif _g(d, "status", "--porcelain")[1]:
-                    n = len(_g(d, "status", "--porcelain")[1].splitlines())
-                    plan["skipped"].append((str(d), f"worktree has uncommitted changes: dirty, {n} files changed"))
+                elif (dirty := _g(d, "status", "--porcelain")[1]):      # once per worktree
+                    plan["skipped"].append((str(d), f"worktree has uncommitted changes: dirty, {len(dirty.splitlines())} files changed"))
                 elif not (merged(b) or (worktrees_only and pushed(b))):     # `close` also takes a worktree whose branch is pushed (the PR is open)
                     plan["skipped"].append((str(d), f"branch {b} is not merged" + ("" if not worktrees_only else " or pushed") + (" (pictures branch)" if "pic" in b.lower() else "")))
                 else:
@@ -1235,19 +1335,88 @@ def tidy_held(name):
     return bool((load_manifests().get(name) or {}).get("hold"))
 
 
+def tree_newest(d, cutoff):
+    """True when a file under d (not .git, node_modules, .venv: they change by installs) was changed after `cutoff` (epoch seconds); stops at the first."""
+    for root, dirs, files in os.walk(d):
+        dirs[:] = [x for x in dirs if x not in (".git", "node_modules", ".venv")]
+        for f in files:
+            try:
+                if os.lstat(os.path.join(root, f)).st_mtime > cutoff:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def old_worktrees(rows, days, run_set):
+    """Worktrees under WORK_ROOT with no worker whose last commit and last file change are older than `days`:
+    -> [(project path, dir, branch, why, removable, bytes)], oldest first."""
+    cutoff = time.time() - days * 86400
+    cand = []
+    for r in rows:
+        if not (r.get("git") and (Path(r["path"]) / ".git").exists()):
+            continue
+        live = live_slot_worktrees(r["name"]) if worker_sess(r["name"]) in run_set or running_slots(r["name"]) else set()
+        for d, b in work_worktree_info(r["path"]):
+            if not (worker_sess(r["name"]) in run_set or str(d) in live):
+                cand.append((r["path"], d, b))
+
+    def one(c):
+        path, d, b = c
+        ct = _g(d, "log", "-1", "--format=%ct")[1]
+        if (ct.isdigit() and int(ct) > cutoff) or tree_newest(d, cutoff):
+            return None
+        why, ok = worktree_state(d, b)
+        return (path, d, b, why, ok, dir_size(d))
+    with cf.ThreadPoolExecutor(8) as ex:
+        return [x for x in ex.map(one, cand) if x]
+
+
+def tidy_old(rows, days, yes, say):
+    """`tidy --old DAYS`: old worktrees and loose files under WORK_ROOT. --yes removes the clean ones with nothing only local, and the old loose files."""
+    found = old_worktrees(rows, days, running_sessions())
+    say(f"{len(found)} worktrees under {WORK_ROOT} with no worker and nothing changed for {days} days")
+    for path, d, b, why, ok, size in found:
+        if ok:
+            say(f"  removable {d} ({b or 'detached'}; {why}; {human_size(size)})")
+            if yes:
+                if _g(d, "status", "--porcelain")[1] or _g(d, "rev-list", "--count", "HEAD", "--not", "--remotes")[1] not in ("0", ""):
+                    say("    kept: it changed while tidy looked")
+                    continue
+                r = _g(path, "worktree", "remove", "--force", str(d))      # checked clean just above; --force only for ignored files (.venv, node_modules)
+                say("    " + ("removed" if r[0] == 0 else f"kept ({r[2]})"))
+        else:
+            say(f"  kept {d} ({b or 'detached'}; {why}; {human_size(size)}); look: git -C {d} status")
+    if found:
+        _g(found[0][0], "worktree", "prune")
+    cutoff = time.time() - days * 86400
+    loose = sorted(p for p in WORK_ROOT.iterdir() if p.is_file() and not p.is_symlink()) if WORK_ROOT.is_dir() else []
+    if loose:
+        say(f"{len(loose)} loose files in {WORK_ROOT} (deleted with --yes --old when older than {days} days):")
+    for p in loose:
+        old = p.stat().st_mtime < cutoff
+        say(f"  {p.name} ({human_size(p.stat().st_size)}, {'old' if old else 'newer'})")
+        if yes and old:
+            p.unlink()
+            say("    deleted")
+
+
 def cmd_tidy(a):
-    """hyperbeam tidy [NAME] [--yes] [--remote] [--verbose]: local only by default (merged local branches, clean merged worktrees, empty dirs under ~/.cache/hyperbeam-work).
-    Remote branches only with --remote, never for a project with `hold = true` in its manifest. Counts per project first; --verbose lists every line."""
+    """hyperbeam tidy [NAME] [--yes] [--remote] [--verbose] [--no-fetch] [--old DAYS]: local only by default (merged local branches, clean merged worktrees, empty dirs under ~/.cache/hyperbeam-work).
+    Remote branches only with --remote, never for a project with `hold = true` in its manifest. Counts per project first; --verbose lists every line.
+    The projects are fetched side by side (--no-fetch: not at all). --old DAYS: see tidy_old."""
     if a.name:
         paths = [(a.name, known_path(a.name))]
     else:
         paths = [(r["name"], r["path"]) for r in scan() if r["git"] and r["remote"]]
     for name, path in paths:
-        if not (Path(path) / ".git").exists():
-            if a.name:
-                sys.exit(f"hyperbeam tidy: {name} is not a git project")
-            continue
-        plan = tidy_plan(path)
+        if a.name and not (Path(path) / ".git").exists():
+            sys.exit(f"hyperbeam tidy: {name} is not a git project")
+    paths = [(n, p) for n, p in paths if (Path(p) / ".git").exists()]
+    nofetch = bool(getattr(a, "no_fetch", False))
+    with cf.ThreadPoolExecutor(8) as ex:                    # the plans only read: all projects at once
+        plans = list(ex.map(lambda np: tidy_plan(np[1], fetch=not nofetch), paths))
+    for (name, path), plan in zip(paths, plans):
         held = tidy_held(name)
         do_remote = bool(a.remote) and not held
         if not (plan["local"] or plan["remote"] or plan["worktrees"] or plan["skipped"]):
@@ -1278,6 +1447,9 @@ def cmd_tidy(a):
             p.rmdir()
     if empties and not a.verbose and not a.yes:
         print(f"{len(empties)} empty dirs under {WORK_ROOT}")
+    if getattr(a, "old", None) is not None:
+        rows = [r for r in scan() if not a.name or r["name"] == a.name]
+        tidy_old(rows, a.old, a.yes, print)
     if not a.yes:
         print("nothing deleted: add --yes to delete the local things counted above (--remote adds merged remote branches of projects not on hold)")
     return 0

@@ -1,5 +1,5 @@
 # hyperbeam, part 'config': imports, settings (config.toml), small helpers. Runs in the namespace of the `hyperbeam` script (see its loader): no imports of its own.
-import argparse, asyncio, fcntl, readline, urllib.error, urllib.request, urllib.parse, datetime, hashlib, uuid, json, os, pwd, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, threading, time, tomllib, types
+import argparse, asyncio, concurrent.futures as cf, fcntl, readline, urllib.error, urllib.request, urllib.parse, datetime, hashlib, uuid, json, os, pwd, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, textwrap, threading, time, tomllib, types
 from pathlib import Path
 from urllib.parse import urlparse
 

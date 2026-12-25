@@ -194,7 +194,7 @@ class UpdateOwn(UpdateBase):
 
     def test_manifest_units_are_restarted_by_update_and_restart(self):
         hb.restart_services = lambda n, say: 0
-        hb.load_manifests = lambda: {"proj": {"units": ["stenographr-phone"]}}
+        hb.load_manifests = lambda: {"proj": {"path": str(self.repo.r), "units": ["stenographr-phone"]}}
         calls = []
         real = hb.subprocess.run
         fake = lambda cmd, **k: (calls.append(cmd), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1] if cmd[0] == "systemctl" else real(cmd, **k)
