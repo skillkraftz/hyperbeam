@@ -180,6 +180,8 @@ def background_count(name):
 BG_IDLE = 180                                            # seconds without CPU (or a changing pane, for the extra signal) before background shells stop counting as work
 BG_PANE_BUSY = 60                                        # a pane that changed within this many seconds is still "working" (an extra signal, never the only one)
 
+BG_DONE_AFTER = 600                                      # a worker whose turn ended and whose pane has not changed for this long is done, even if a background process still uses CPU
+
 
 def bg_procs(name):
     """[(pid, starttime, cpu ticks, is_listener)] for the worker's background-shell processes: everything below its pane roots except the roots and Claude itself
@@ -202,6 +204,7 @@ def background_idle(name):
     """True when the worker's background shells need no more waiting for. A worker often ends its turn to wait for its own background test run (Claude Code wakes it when
     that ends), and such a run writes to a file, not the pane: so work is judged by the processes. Working: a pane that changed within BG_PANE_BUSY seconds, or any
     non-listening process whose CPU ticks grew within BG_IDLE seconds. Done: none left, or only listeners and processes without CPU for BG_IDLE seconds.
+    After BG_DONE_AFTER seconds of an unchanged pane it is done even when a process still uses CPU (a demo server, a polling tool): then the answer is "cpu".
     The clock is in worker/bgstate.json (worker_state is polled by separate processes)."""
     f = worker_state_dir(name) / "bgstate.json"
     now = time.time()
@@ -221,6 +224,8 @@ def background_idle(name):
         if not listener and now - active < BG_IDLE:
             busy = True
     f.write_text(json.dumps({"pane": pane, "procs": procs}))
+    if busy and now - pane["since"] >= BG_DONE_AFTER:
+        return "cpu"
     return not busy and now - pane["since"] >= BG_PANE_BUSY
 
 
@@ -244,7 +249,10 @@ def worker_state(name):
         if not n:
             (worker_state_dir(name) / "bgstate.json").unlink(missing_ok=True)
             return "finished", "", rec
-        if background_idle(name):                         # a server left running: the turn ended and nothing happens any more
+        idle = background_idle(name)
+        if idle == "cpu":                                 # the pane has been silent for BG_DONE_AFTER: the turn is over, look at what still runs
+            return "finished", f"done ({n} background shell(s) still running, still using CPU)", rec
+        if idle:                                          # a server left running: the turn ended and nothing happens any more
             return "finished", f"done ({n} background shell(s) still running)", rec
         return "working", f"waiting on {n} background shell(s) (a process is using CPU, or the pane just changed; Claude is woken when they end)", rec
     if txt.startswith("waiting"):
