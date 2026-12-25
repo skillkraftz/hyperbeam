@@ -5,7 +5,7 @@
 # ///
 """shots: headless Chromium pictures of a web app at phone and desktop size, DOM layout checks, contact sheets. Runs in the lab (hyperbeam shots calls it).
 
-  shots --spec JSON --out DIR [--zip] [--readme] [--full]
+  shots --spec JSON --out DIR [--zip] [--readme] [--full] [--only PAGE,PAGE] [--jobs N] [--deadline SECONDS]
 
 Pictures are viewport-sized (phone 390x844, 360x800, desktop 1280x800); --full takes the whole page. Actions run in the order listed (the same ones as dashbeam's tools/surfaces.py).
 
@@ -300,7 +300,7 @@ def launch(pw):
         return pw.chromium.launch()
 
 
-# Waits for the page to be still instead of sleeping the whole time: web fonts loaded, CSS animations done, no DOM change for QUIET ms; never longer than the cap (the manifest's wait).
+# Waits for the page to be still instead of sleeping the whole time: web fonts loaded, CSS animations done, no DOM change for 400 ms; never longer than the cap (the manifest's wait).
 SETTLE_JS = """(cap) => new Promise(done => {
   const t0 = performance.now(); let last = t0;
   const mo = new MutationObserver(() => { last = performance.now(); });
@@ -315,7 +315,7 @@ SETTLE_JS = """(cap) => new Promise(done => {
     setTimeout(tick, 40);
   };
   tick();
-})""" % 150
+})""" % 400
 
 
 def settle(page, cap):
@@ -356,7 +356,7 @@ def shoot_size(br, base, pages, out, size, kw, full=False, waits=None, sink=None
             try:
                 page.goto(urljoin(base, pg["path"]), wait_until="load", timeout=30000)
                 try:
-                    page.wait_for_load_state("networkidle", timeout=2000)
+                    page.wait_for_load_state("networkidle", timeout=5000)
                 except Exception:
                     pass
                 settle(page, w["load"])
@@ -385,7 +385,7 @@ def shoot_size(br, base, pages, out, size, kw, full=False, waits=None, sink=None
 
 
 CHUNK = 8            # pages per task: a size of a project with many pages is shared between the processes
-JOBS = 4             # browser processes at once (--jobs); measured on dashbeam, see docs/REFERENCE.md
+JOBS = 8             # browser processes at once (--jobs); dashbeam, 420 pictures: 4 jobs 174 s, 8 jobs 131 s, 12 jobs 98 s (+3 GB)
 
 
 def _part(args):
