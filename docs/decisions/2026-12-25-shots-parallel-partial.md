@@ -2,7 +2,7 @@
 id: 2026-12-25-shots-parallel-partial
 status: implemented
 topic: shots
-prs: []
+prs: [152]
 ---
 
 # shots: parallel browser processes, and a stopped run keeps what it took
