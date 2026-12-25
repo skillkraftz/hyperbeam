@@ -1120,9 +1120,10 @@ def tidy_plan(path, worktrees_only=False, only=None):
                 if not b:
                     plan["skipped"].append((str(d), "worktree on a detached HEAD"))
                 elif _g(d, "status", "--porcelain")[1]:
-                    plan["skipped"].append((str(d), "worktree has uncommitted changes"))
+                    n = len(_g(d, "status", "--porcelain")[1].splitlines())
+                    plan["skipped"].append((str(d), f"worktree has uncommitted changes: dirty, {n} files changed"))
                 elif not (merged(b) or (worktrees_only and pushed(b))):     # `close` also takes a worktree whose branch is pushed (the PR is open)
-                    plan["skipped"].append((str(d), f"branch {b} is not merged" + ("" if not worktrees_only else " or pushed")))
+                    plan["skipped"].append((str(d), f"branch {b} is not merged" + ("" if not worktrees_only else " or pushed") + (" (pictures branch)" if "pic" in b.lower() else "")))
                 else:
                     plan["worktrees"].append((d, b))
                     removing.add(b)
@@ -1196,8 +1197,14 @@ def cmd_trust(a):
         print(f"{n}: " + ("set" if trust_folder(path, force=True) else "already set (or the config could not be written)"))
 
 
+def tidy_held(name):
+    """A project whose manifest says `hold = true`: its remote is never touched by tidy."""
+    return bool((load_manifests().get(name) or {}).get("hold"))
+
+
 def cmd_tidy(a):
-    """hyperbeam tidy [NAME] [--yes]: list (or with --yes delete) merged local and remote branches and clean merged worktrees under ~/.cache/hyperbeam-work."""
+    """hyperbeam tidy [NAME] [--yes] [--remote] [--verbose]: local only by default (merged local branches, clean merged worktrees, empty dirs under ~/.cache/hyperbeam-work).
+    Remote branches only with --remote, never for a project with `hold = true` in its manifest. Counts per project first; --verbose lists every line."""
     if a.name:
         paths = [(a.name, known_path(a.name))]
     else:
@@ -1208,24 +1215,36 @@ def cmd_tidy(a):
                 sys.exit(f"hyperbeam tidy: {name} is not a git project")
             continue
         plan = tidy_plan(path)
+        held = tidy_held(name)
+        do_remote = bool(a.remote) and not held
         if not (plan["local"] or plan["remote"] or plan["worktrees"] or plan["skipped"]):
             continue
-        print(f"{name}:")
+        remote_note = ("held, never touched" if held else "deleted" if do_remote else "left alone, add --remote")
+        print(f"{name}: {len(plan['worktrees'])} worktrees, {len(plan['local'])} local branches to delete; "
+              f"{len(plan['remote'])} merged remote branches ({remote_note}); {len(plan['skipped'])} skipped")
         for d, b in plan["worktrees"]:
-            print(f"  worktree {d} (merged {b})")
+            if a.verbose:
+                print(f"  worktree {d} (merged {b})")
         for b in plan["local"]:
-            print(f"  local branch {b} (merged into {plan['main']})")
-        for b in plan["remote"]:
-            print(f"  remote branch origin/{b} (merged)")
+            if a.verbose:
+                print(f"  local branch {b} (merged into {plan['main']})")
+        if do_remote:
+            for b in plan["remote"]:
+                if a.verbose:
+                    print(f"  remote branch origin/{b} (merged)")
         for what, why in plan["skipped"]:
-            print(f"  skipped {what}: {why}")
+            if a.verbose or what.startswith(str(WORK_ROOT)):         # a skipped worktree always says why and how to look
+                print(f"  skipped {what}: {why}" + (f"; look: git -C {what} status" if what.startswith(str(WORK_ROOT)) else ""))
         if a.yes:
-            tidy_apply(path, plan, print)
+            tidy_apply(path, plan if do_remote else {**plan, "remote": []}, print)
     empties = [] if a.name else empty_work_dirs()
     for p in empties:
-        print(f"empty dir {p}")
+        if a.verbose or a.yes:
+            print(f"empty dir {p}")
         if a.yes:
             p.rmdir()
+    if empties and not a.verbose and not a.yes:
+        print(f"{len(empties)} empty dirs under {WORK_ROOT}")
     if not a.yes:
-        print("nothing deleted: add --yes to delete the lines above (not the skipped ones)")
+        print("nothing deleted: add --yes to delete the local things counted above (--remote adds merged remote branches of projects not on hold)")
     return 0

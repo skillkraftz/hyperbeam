@@ -501,11 +501,11 @@ class Tidy(unittest.TestCase):
         self.repo.git("push", "-q", "origin", "open")
         self.repo.git("checkout", "-q", "main")
 
-    def run_tidy(self, yes):
+    def run_tidy(self, yes, remote=False, verbose=True):
         out = io.StringIO()
         row = dict(name="r", path=self.repo.r, git=True, remote="x")
         with redirect_stdout(out), mock.patch.object(hb, "scan", lambda: [row]):     # no NAME: all projects, and the empty dirs
-            hb.cmd_tidy(types.SimpleNamespace(name=None, yes=yes))
+            hb.cmd_tidy(types.SimpleNamespace(name=None, yes=yes, remote=remote, verbose=verbose))
         return out.getvalue()
 
     def setup_known(self):
@@ -518,12 +518,12 @@ class Tidy(unittest.TestCase):
 
     def test_lists_without_yes_and_deletes_only_merged_with_yes(self):
         self.setup_known()
-        out = self.run_tidy(False)
+        out = self.run_tidy(False, remote=True)
         self.assertIn("local branch pr1", out)
         self.assertIn("origin/pr1", out)
         self.assertIn("skipped open: not merged", out)
         self.assertIn("pr1", self.refs())
-        self.run_tidy(True)
+        self.run_tidy(True, remote=True)
         refs = self.refs()
         self.assertNotIn("pr1", refs)
         self.assertNotIn("origin/pr1", refs)
@@ -531,6 +531,18 @@ class Tidy(unittest.TestCase):
         self.assertIn("open", refs)
         self.assertIn("origin/open", refs)
         self.assertIn("main", refs)
+
+    def test_remote_untouched_without_flag_or_when_held(self):
+        self.setup_known()
+        out = self.run_tidy(True, verbose=False)             # --yes, no --remote
+        self.assertIn("1 local branches", out)
+        self.assertIn("left alone, add --remote", out)
+        self.assertNotIn("pr1", self.repo.git("for-each-ref", "--format=%(refname:short)", "refs/heads").split())
+        self.assertNotEqual(self.repo.git("ls-remote", "--heads", "origin", "pr1"), "")
+        with mock.patch.object(hb, "load_manifests", lambda: {"r": {"hold": True}}):
+            out = self.run_tidy(True, remote=True)           # held: even --remote leaves it
+        self.assertIn("held, never touched", out)
+        self.assertNotEqual(self.repo.git("ls-remote", "--heads", "origin", "pr1"), "")
 
     def test_a_dirty_worktree_is_refused_and_a_clean_merged_one_removed(self):
         self.setup_known()
@@ -543,6 +555,8 @@ class Tidy(unittest.TestCase):
         (self.work / "empty").mkdir()
         out = self.run_tidy(True)
         self.assertIn("uncommitted changes", out)
+        self.assertIn("1 files changed", out)
+        self.assertIn(f"git -C {dirty} status", out)
         self.assertFalse(clean.exists())
         self.assertFalse((self.work / "chore").exists())     # its emptied parent goes too
         self.assertFalse((self.work / "empty").exists())
