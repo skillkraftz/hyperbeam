@@ -295,7 +295,12 @@ def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False, waits=None):
     """-> (findings, shots): findings [{page, size, kind, selector, why}], shots {(page, size): Path}."""
     w = {"load": 600, "step": 300, "end": 0, **(waits or {})}      # ms: after the page loads, after each click/wait/scroll action, before the checks
     findings, shots = [], {}
-    br = pw.chromium.launch()
+    try:
+        br = pw.chromium.launch()
+    except Exception:       # the Chromium this Playwright wants is not in the lab's cache: labbrowsers installs it (or the newest build stands in), then once more
+        import playwright, subprocess
+        subprocess.run([os.path.join(os.environ.get("HB_TOOLS", os.path.dirname(os.path.abspath(__file__)) + "/.."), "labbrowsers/labbrowsers"), os.path.dirname(playwright.__file__)])
+        br = pw.chromium.launch()
     for size, kw in sizes(widths).items():
         ctx = br.new_context(service_workers="block", **kw)      # a service worker would serve or refetch behind the shot
         for pg in pages:

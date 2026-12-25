@@ -814,6 +814,12 @@ def cmd_lab(a):
            "HB_LAB": "1", "HB_TOOLS": f"{LAB_HOME}/tools", "XDG_CACHE_HOME": cache, "npm_config_cache": f"{cache}/npm", "npm_config_store_dir": f"{cache}/pnpm-store",
            "PNPM_HOME": f"{cache}/pnpm", "COREPACK_HOME": f"{cache}/corepack", "UV_CACHE_DIR": f"{cache}/uv", "PIP_CACHE_DIR": f"{cache}/pip",
            "PLAYWRIGHT_BROWSERS_PATH": f"{cache}/playwright", "LAB_PORT_MIN": str(LAB_PORTS[0]), "LAB_PORT_MAX": str(LAB_PORTS[1]), "HB_LAB_PROJECT": name}
+    if (TOOLS_SRC / "labbrowsers").is_dir():     # the Chromium build each Playwright in the project wants: installed into the shared cache, or the newest one stands in (one warning line)
+        b = subprocess.run(lab_sudo("env", "-i", f"HOME={LAB_HOME}", "PATH=/usr/local/bin:/usr/bin:/bin", f"PLAYWRIGHT_BROWSERS_PATH={cache}/playwright",
+                                    f"npm_config_cache={cache}/npm", "python3", f"{LAB_HOME}/tools/labbrowsers/labbrowsers", dest),
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        for line in b.stderr.splitlines():
+            (a.say(line) if getattr(a, "say", None) else print(line, file=sys.stderr))
     if getattr(a, "keep", False):
         env["HB_RUN_KEEP"] = "1"
     if lab_xvfb():
