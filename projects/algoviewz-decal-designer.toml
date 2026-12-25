@@ -1,0 +1,3 @@
+# hold: AlgoViewz project on hold; tidy never touches its remote branches
+path = "~/projects/algoviewz-decal-designer"
+hold = true
