@@ -117,9 +117,29 @@ def launch_claude(pane, line):
 BACKGROUND_RE = re.compile(r"· \d+ (?:shells?|monitors?|background (?:commands?|tasks?|shells?))\b(?! commands?)(?:,[^·]*)?\s*(?:·|$)", re.I)
 
 
+INTERRUPT_HINT = "esc to interrupt"
+
+
+def status_line_working(screen):
+    """True when Claude Code's live status shows the interrupt hint: its footer under the input box, or its spinner line ("* Thundering… (2s · ↓ 119 tokens)",
+    a glyph, not a message bullet) just above the box's top rule. Message text that quotes the hint (a final message, an audit) is not looked at. With no input box on
+    screen (a menu), only the last three lines count."""
+    lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).strip() for l in screen.split("\n")]
+    rule = lambda l: l.startswith("\u2500")
+    idx = [i for i, l in enumerate(lines) if l.startswith(("\u276f", ">"))]
+    if not idx or not any(rule(l) for l in lines[:idx[-1]]):
+        return any(INTERRUPT_HINT in l for l in [l for l in lines if l][-3:])
+    i = idx[-1]
+    top = max(j for j in range(i) if rule(lines[j]))
+    below = next((j for j in range(i + 1, len(lines)) if rule(lines[j])), len(lines) - 1)
+    if any(INTERRUPT_HINT in l for l in lines[below + 1:below + 4]):
+        return True
+    return any(INTERRUPT_HINT in l and "\u2026" in l and not l.startswith(("\u25cf", "\u23bf")) for l in lines[max(0, top - 3):top])
+
+
 def pane_working(wsess):
-    """True when the worker's screen shows 'esc to interrupt': Claude is mid-turn although the Stop hook said finished."""
-    return "esc to interrupt" in tmux("capture-pane", "-p", "-t", f"={wsess}:", check=False).stdout
+    """True when the worker's status line shows the interrupt hint: Claude is mid-turn although the Stop hook said finished."""
+    return status_line_working(tmux("capture-pane", "-p", "-t", f"={wsess}:", check=False).stdout)
 
 
 STUCK_AFTER = 60                                         # seconds a Claude Code question must stand on the worker's screen before the worker counts as blocked
@@ -131,7 +151,7 @@ OPTION_RE = re.compile(r"[\u276f>]?\s*\d+[.)]\s+\S")
 def pane_question(screen):
     """The text of the Claude Code question or menu on the screen (captured with -e), '' when there is none: a hint such as "Enter to confirm" or "Do you want to ...", or a
     \u276f in a list of numbered choices, while no empty input box is there and Claude is not mid-turn ("esc to interrupt")."""
-    if "esc to interrupt" in screen or parse_input_box(screen) == "":
+    if status_line_working(screen) or parse_input_box(screen) == "":
         return ""
     lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).strip(" \t\xa0\u2502|") for l in screen.splitlines()]
     lines = [l for l in lines if l][-30:]
@@ -260,7 +280,7 @@ def worker_state(name):
     if txt.startswith("waiting"):
         screen = tmux("capture-pane", "-p", "-e", "-t", f"={worker_sess(name)}:", check=False).stdout
         q = pane_question(screen)
-        if "esc to interrupt" in screen or not q:        # the Notification state stays until PostToolUse: a long command after a permission prompt is work, not a stuck Claude
+        if status_line_working(screen) or not q:        # the Notification state stays until PostToolUse: a long command after a permission prompt is work, not a stuck Claude
             return "working", "a permission prompt was answered; Claude is running a command" if not q else "Claude is running (esc to interrupt on screen)", rec
         return "blocked", txt[len("waiting"):].strip() + (f": {q}" if q else ""), rec
     if not session_exists(worker_sess(name)):

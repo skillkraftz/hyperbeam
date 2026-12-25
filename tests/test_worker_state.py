@@ -135,6 +135,27 @@ class WorkerState(unittest.TestCase):
         self.assertEqual(hb.worker_state("proj")[:2], ("finished", ""))
         self.assertFalse((self.wd / "bgstate.json").exists())
 
+    RULE = "\u2500" * 60
+    IDLE_BOX = RULE + "\n\u276f \n" + RULE + "\n  andy@xps:/home/andy/projects/hyperbeam\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\n"
+
+    def test_quoted_hint_in_the_last_message_is_not_working(self):
+        """The real cause of a 90-minute busy worker: the final message quoted the hint as prose and the whole screen was searched."""
+        self.screen = ("\u25cf Done. Until it is merged my message must not contain the phrase esc to interrupt, so I wrote it\n"
+                       "  differently; the old check matched esc to interrupt anywhere on screen.\n\n" + self.IDLE_BOX)
+        self.assertFalse(hb.status_line_working(self.screen))
+        self.pane = "final\n"
+        self.assertEqual(self.state(), "finished")
+
+    def test_real_spinner_above_the_box_is_working(self):
+        spin = "* Thundering\u2026 (2s \u00b7 \u2193 119 tokens \u00b7 esc to interrupt)\n\n"
+        self.assertTrue(hb.status_line_working("\u25cf did a thing\n\n" + spin + self.IDLE_BOX))
+        self.screen = "\u25cf did a thing\n\n" + spin + self.IDLE_BOX
+        self.assertEqual(self.state(), "working")
+
+    def test_footer_hint_under_the_box_is_working(self):
+        box = self.IDLE_BOX.replace("(shift+tab to cycle)", "(shift+tab to cycle) \u00b7 esc to interrupt \u00b7 \u2190 for agents")
+        self.assertTrue(hb.status_line_working("* Thundering\u2026 (2s)\n\n" + box))
+
     def test_esc_to_interrupt_on_screen_means_working_although_stop_fired(self):
         self.screen = "● thinking\n  ⏵⏵ bypass permissions on · esc to interrupt\n"
         self.assertEqual(self.state(), "working")
