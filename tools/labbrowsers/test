@@ -1,0 +1,5 @@
+#!/bin/bash
+# labbrowsers' test: fake projects wanting a chromium build the cache lacks (installed by a fake cli.js, or the fallback symlink plus one warning).
+set -euo pipefail
+cd "$(dirname "$0")"
+exec python3 -m unittest -v test_labbrowsers.py

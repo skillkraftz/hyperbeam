@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""labbrowsers DIR...: make sure the Chromium build every Playwright under DIR wants is in $PLAYWRIGHT_BROWSERS_PATH.
+
+Finds each Playwright's browsers.json (npm playwright-core, python playwright's driver), reads the chromium and headless-shell revisions it wants and,
+if that folder is missing, installs it with that Playwright's own cli.js (`install chromium`, cached in the shared folder). If the install fails
+(no network, ...) the newest installed build stands in (a symlink) and one warning line says so. hyperbeam lab run calls it before every command;
+tools/shots calls it on its own Playwright. Exit 0 always: a missing browser is the run's problem to show, not this script's."""
+import json, os, re, subprocess, sys
+from pathlib import Path
+
+NAMES = {"chromium": "chromium", "chromium-headless-shell": "chromium_headless_shell"}      # browsers.json name -> folder prefix
+
+
+def find_json(roots):
+    seen = set()
+    for r in roots:
+        for dp, dns, fns in os.walk(r):
+            if "browsers.json" in fns and re.search(r"playwright", dp):
+                p = Path(dp, "browsers.json")
+                if p.resolve() not in seen:
+                    seen.add(p.resolve())
+                    yield p.resolve()
+            dns[:] = [d for d in dns if d not in (".git", "__pycache__")]
+
+
+def wanted(js):
+    out = {}
+    for b in json.loads(js.read_text()).get("browsers", []):
+        if b.get("name") in NAMES and b.get("revision"):
+            out[NAMES[b["name"]]] = str(b["revision"])
+    return out
+
+
+def install(js, cache):
+    pkg = js.parent
+    node = pkg.parent / "node" if (pkg.parent / "node").exists() else "node"      # python playwright ships its own node in driver/
+    try:
+        subprocess.run([str(node), str(pkg / "cli.js"), "install", "chromium"], cwd=pkg, env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(cache)},
+                       capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def newest(cache, prefix):
+    have = [p for p in cache.glob(prefix + "-*") if p.is_dir() and re.fullmatch(r"\d+", p.name[len(prefix) + 1:])]
+    return max(have, key=lambda p: int(p.name.split("-")[-1]), default=None)
+
+
+def main(roots):
+    cache = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path.home() / ".cache/ms-playwright")
+    cache.mkdir(parents=True, exist_ok=True)
+    for js in find_json(roots):
+        try:
+            want = wanted(js)
+        except (OSError, ValueError):
+            continue
+        if any(not (cache / f"{pre}-{rev}").exists() for pre, rev in want.items()):
+            install(js, cache)
+        notes = []
+        for pre, rev in want.items():
+            if (cache / f"{pre}-{rev}").exists():
+                continue
+            old = newest(cache, pre)
+            if old:
+                (cache / f"{pre}-{rev}").symlink_to(old.name)
+                notes.append(f"{pre}-{rev} -> {old.name}")
+            else:
+                notes.append(f"{pre}-{rev} (no other build there)")
+        if notes:
+            print(f"(lab: could not install the Chromium Playwright wants; the newest installed build stands in: {', '.join(notes)})", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:] or ["."]))
