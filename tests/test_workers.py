@@ -4,6 +4,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -65,7 +66,8 @@ class Workers(unittest.TestCase):
             self.calls.append(a)
             if a[0] == "show-environment":
                 return types.SimpleNamespace(stdout="HB_WORKER=1\n" if self.is_worker else "", returncode=0)
-            return types.SimpleNamespace(stdout="", returncode=0)
+            return types.SimpleNamespace(stdout=self.screen if a[0] == "capture-pane" else "", returncode=0)
+        self.screen = ""
         self.is_worker = True
         hb.tmux = tmux
         self.prompt = self.tmp / "p.md"
@@ -197,6 +199,25 @@ class Workers(unittest.TestCase):
         self.assertEqual(rec["reported"], 5)
         self.assertIn("sent", rec)
 
+    def test_send_clears_the_stuck_and_background_clocks(self):
+        self.sessions.add("claude-proj")
+        wd = hb.worker_dir("proj")
+        (wd / "started.json").write_text(json.dumps({"time": 1}))
+        for n in ("stuck.json", "bgstate.json"):
+            (wd / n).write_text("{}")
+        f = self.tmp / "fb.txt"
+        f.write_text("more please")
+        with mock.patch.object(hb, "worker_state", return_value=("finished", "", {})), mock.patch.object(hb.time, "sleep"):
+            hb.cmd_send(types.SimpleNamespace(name="proj", file=str(f)))
+        self.assertEqual([(wd / n).exists() for n in ("stuck.json", "bgstate.json")], [False, False])
+
+    def test_recall_is_the_tool_recall(self):
+        seen = []
+        with mock.patch.object(hb, "cmd_tool", lambda a: seen.append((a.name, a.args))), mock.patch.object(sys, "argv", ["hyperbeam", "recall", "stats"]):
+            with self.assertRaises(SystemExit):
+                hb.main()
+        self.assertEqual(seen, [("recall", ["stats"])])
+
     def test_close_leaves_a_session_that_is_not_a_worker(self):
         self.sessions.add("claude-proj")
         self.is_worker = False
@@ -282,18 +303,21 @@ class Workers(unittest.TestCase):
 
     def test_a_worker_with_a_question_ends_the_wait_at_once_with_status_2(self):
         self.worker("waiting asks you a question\n")
+        self.screen = "\u276f fix\n" + "\u2500" * 40 + "\n Do you want to proceed?\n \u276f 1. Yes\n   2. No\n\n Esc to cancel\n"
         code, out = self.wait()
         self.assertEqual(code, 2)
         self.assertIn("blocked", out)
 
     def test_a_needs_input_state_is_waited_through_and_a_stuck_one_is_blocked_after_the_limit(self):
         wd = self.worker("waiting needs your input or permission\n")
+        self.screen = "\u276f fix\n" + "\u2500" * 40 + "\n Do you want to proceed?\n \u276f 1. Yes\n   2. No\n\n Esc to cancel\n"
         t = time.time()
         code, out = self.wait()
         self.assertEqual(code, 2)
         self.assertGreaterEqual(time.time() - t, 0.3)
         self.assertIn("blocked", out)
-        wd = self.worker("waiting needs your input or permission\n")        # Claude Code blocks the prompt itself and carries on, then finishes
+        wd = self.worker("waiting needs your input or permission\n")
+        self.screen = ""                                                    # Claude Code blocks the prompt itself and carries on, then finishes
         rd = hb.reports_dir("proj")
         rd.mkdir(parents=True, exist_ok=True)
         (rd / "r.md").write_text("# r\n")

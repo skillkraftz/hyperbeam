@@ -212,6 +212,43 @@ class WorkerState(unittest.TestCase):
             self.assertEqual(hb.cmd_wait(types.SimpleNamespace(names=["proj"], timeout=0.1)), 1)
         self.assertIn("still working: proj (pane last changed 25m ago)", err.getvalue())
 
+    SUGGEST = "\u2500" * 40 + "\n\u276f \x1b[2mFix the false blocked in wait and the stenographr restart\x1b[22m\n" + "\u2500" * 40 + "\n  \u23f5\u23f5 bypass permissions on\n"
+
+    def test_idle_prompt_with_a_suggestion_and_a_report_is_done(self):
+        self.screen = self.pane = self.SUGGEST
+        # `send` was followed by a Stop whose report is newer, but the `prompted` write was lost: still done
+        self.set("waiting finished responding\n", sent=time.time() - 40, prompted=0, report="r.md", reported=time.time() - 10)
+        self.assertEqual(hb.worker_state("proj")[:2], ("finished", ""))
+
+    def test_waiting_hook_state_with_esc_to_interrupt_or_no_question_is_working(self):
+        self.set("waiting needs your input or permission\n")
+        self.screen = "\u25cf Bash(sleep 600)\n  esc to interrupt\n"
+        self.assertEqual(hb.worker_state("proj")[0], "working")
+        self.screen = self.BOX                              # the prompt was answered, nothing is asked
+        self.assertEqual(hb.worker_state("proj")[0], "working")
+        self.screen = self.PERMISSION                       # a real question stands there
+        self.assertEqual(hb.worker_state("proj")[0], "blocked")
+
+    def test_started_json_is_written_through_a_rename(self):
+        f = self.wd / "x.json"
+        seen = []
+        real = os.replace
+        with mock.patch.object(os, "replace", lambda a, b: (seen.append((Path(a).read_text(), Path(a).name != f.name)), real(a, b))[1]):
+            hb.write_json_atomic(f, {"a": 1})
+        self.assertEqual(seen, [('{"a": 1}', True)])        # the data was complete in the temp file before it got the real name
+        self.assertEqual(json.loads(f.read_text()), {"a": 1})
+        self.assertEqual([p.name for p in self.wd.glob("*.tmp")], [])
+
+    def test_read_is_retried_once(self):
+        f = self.wd / "started.json"
+        real, calls = Path.read_text, []
+        def flaky(p, *a, **k):
+            calls.append(1)
+            return "{" if len(calls) == 1 else real(p, *a, **k)
+        with mock.patch.object(Path, "read_text", flaky):
+            self.assertEqual(hb.read_json_retry(f)["time"], self.rec["time"])
+        self.assertEqual(len(calls), 2)
+
     def test_prompt_hook_records_prompted_only_for_the_workers_session(self):
         import io, sys
         os.environ["HB_STATE"] = str(self.wd)

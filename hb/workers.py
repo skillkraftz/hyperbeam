@@ -167,7 +167,7 @@ def worker_question(name):
     now = time.time()
     if d.get("q") != q or now - d.get("seen", 0) > 2 * STUCK_AFTER:      # not looked at for a while: it may be a new question with the same words
         d = {"q": q, "since": now}
-    f.write_text(json.dumps({**d, "seen": now}))
+    write_json_atomic(f, {**d, "seen": now})
     return q, max(time.time() - d["since"], pane_quiet(wsess))
 
 
@@ -223,7 +223,7 @@ def background_idle(name):
         procs[str(pid)] = {"start": start, "ticks": ticks, "active": active}
         if not listener and now - active < BG_IDLE:
             busy = True
-    f.write_text(json.dumps({"pane": pane, "procs": procs}))
+    write_json_atomic(f, {"pane": pane, "procs": procs})
     if busy and now - pane["since"] >= BG_DONE_AFTER:
         return "cpu"
     return not busy and now - pane["since"] >= BG_PANE_BUSY
@@ -233,7 +233,7 @@ def worker_state(name):
     """('working'|'finished'|'blocked'|'ended'|'dead'|'none', detail, started.json) from the worker's hook state file, its session and its screen (no hook fires for
     Claude Code's own start-up questions: the state file then says "working" for hours). Nothing here ever answers a question."""
     try:
-        rec = json.loads((worker_state_dir(name) / "started.json").read_text())
+        rec = read_json_retry(worker_state_dir(name) / "started.json")
     except (OSError, ValueError):
         return "none", "", {}
     try:
@@ -241,7 +241,9 @@ def worker_state(name):
     except OSError:
         txt = ""
     if txt.startswith("waiting finished responding"):
-        if rec.get("sent") and rec.get("prompted", 0) < rec["sent"]:
+        # The report is newer than the last send and prompt: this Stop is the answer, whatever a lost `prompted` update says (the hooks and `send` share started.json).
+        answered = rec.get("report") and rec.get("reported", 0) > max(rec.get("sent", 0), rec.get("prompted", 0))
+        if rec.get("sent") and rec.get("prompted", 0) < rec["sent"] and not answered:
             return "working", "sent feedback not yet taken by Claude (an older Stop is not its answer)", rec
         if pane_working(worker_sess(name)):
             return "working", "Claude is still working (esc to interrupt on screen)", rec
@@ -256,7 +258,10 @@ def worker_state(name):
             return "finished", f"done ({n} background shell(s) still running)", rec
         return "working", f"waiting on {n} background shell(s) (a process is using CPU, or the pane just changed; Claude is woken when they end)", rec
     if txt.startswith("waiting"):
-        q = pane_question(tmux("capture-pane", "-p", "-e", "-t", f"={worker_sess(name)}:", check=False).stdout)
+        screen = tmux("capture-pane", "-p", "-e", "-t", f"={worker_sess(name)}:", check=False).stdout
+        q = pane_question(screen)
+        if "esc to interrupt" in screen or not q:        # the Notification state stays until PostToolUse: a long command after a permission prompt is work, not a stuck Claude
+            return "working", "a permission prompt was answered; Claude is running a command" if not q else "Claude is running (esc to interrupt on screen)", rec
         return "blocked", txt[len("waiting"):].strip() + (f": {q}" if q else ""), rec
     if not session_exists(worker_sess(name)):
         return "ended", "its session is gone", rec
@@ -353,12 +358,12 @@ def cmd_work(a):
     if not wait_for_claude(CLAUDE_FIND_WAIT):
         sys.exit("hyperbeam work: the `claude` command is not found on PATH (Claude Code may be updating itself); the worker was not started. Try again in a minute.")
     wd = worker_dir(spec)
-    for f in ("session_id", "stuck.json"):
+    for f in ("session_id", "stuck.json", "bgstate.json"):
         (wd / f).unlink(missing_ok=True)
     (wd / "claude").write_text("working\n")             # a stale state of an earlier worker must not look like "finished"
     task = next((l.lstrip("# ").strip() for l in pf.read_text().splitlines() if l.strip()), "worker task")
-    (wd / "started.json").write_text(json.dumps({"time": time.time(), "worktrees": before, "head": git_out(path, "rev-parse", "HEAD"), "refs": git_refs(path), "task": task, "prompt": str(pf),
-                                                 "path": str(cwd), "slot": label, "worktree": str(wt) if wt else "", "branch": branch or ""}))
+    write_json_atomic(wd / "started.json", {"time": time.time(), "worktrees": before, "head": git_out(path, "rev-parse", "HEAD"), "refs": git_refs(path), "task": task, "prompt": str(pf),
+                                                 "path": str(cwd), "slot": label, "worktree": str(wt) if wt else "", "branch": branch or ""})
     prompt = write_prompt(sess + (f"-{label}" if label else ""), worker_prompt_text(pf, findings, extra), plan=False)
     env = {"HB_WORKER": "1", "HB_STATE": str(wd), "HB_REPORTS": str(reports_dir(spec))}
     if label:
@@ -378,7 +383,7 @@ def cmd_work(a):
     return 0
 
 
-REPORT_GRACE = 30                                           # seconds `wait` gives the Stop hook to write the report after the state says finished
+REPORT_GRACE = 90                                           # seconds `wait` gives the Stop hook to write the report after the state says finished
 
 
 def cmd_wait(a):
@@ -445,11 +450,13 @@ def cmd_send(a):
     pane = f"={wsess}:"
     sf = worker_dir(a.name) / "started.json"
     try:
-        rec = json.loads(sf.read_text())                    # read again just before the write: the hooks write this file too (reported, prompted)
+        rec = read_json_retry(sf)                           # read again just before the write: the hooks write this file too (reported, prompted)
     except (OSError, ValueError):
         pass
     rec["sent"] = time.time()                               # `wait` takes only reports written after this one, and a finished state only after Claude took the prompt (rec["prompted"])
-    sf.write_text(json.dumps(rec))
+    write_json_atomic(sf, rec)
+    for f in ("stuck.json", "bgstate.json"):                # the clocks of the last round: a new round starts them again
+        (worker_dir(a.name) / f).unlink(missing_ok=True)
     (worker_dir(a.name) / "claude").write_text("working\n")  # until its hook says so, it is not finished
     tmux("set-buffer", "-b", "hb-send", "--", text.strip())
     tmux("paste-buffer", "-p", "-d", "-b", "hb-send", "-t", pane)
@@ -705,6 +712,12 @@ def cmd_close(a):
         sys.exit(f"hyperbeam close: the session {wsess} is not a worker (no HB_WORKER); not touching it")
     st, _, rec = worker_state(a.name)
     dry = getattr(a, "dry_run", False)
+    if st == "finished" and not newest_report(a.name, rec.get("sent", rec.get("time", 0))) and not dry and not getattr(a, "force", False):
+        for _ in range(10):                                 # the Stop hook may be writing it right now: look again for a few seconds before refusing
+            time.sleep(1)
+            st, _, rec = worker_state(a.name)
+            if st != "finished" or newest_report(a.name, rec.get("sent", rec.get("time", 0))):
+                break
     if not dry and not getattr(a, "force", False) and (st == "working" or (st == "finished" and not newest_report(a.name, rec.get("sent", rec.get("time", 0))))):
         sys.exit(f"hyperbeam close: the worker of {a.name} is {'still working' if st == 'working' else 'finished but has no report yet'}; `hyperbeam wait {a.name}` first, or close --force")
     try:
@@ -907,9 +920,9 @@ def cmd_worker_prompt(_):
         return 0                                             # a nested claude -p
     sf = f.parent / "started.json"
     try:
-        rec = json.loads(sf.read_text())
+        rec = read_json_retry(sf)
         rec["prompted"] = time.time()                        # `wait` trusts "finished" after `send` only once a prompt came in after it
-        sf.write_text(json.dumps(rec))
+        write_json_atomic(sf, rec)
     except (OSError, ValueError):
         pass
     return 0
@@ -938,7 +951,7 @@ def cmd_worker_report(_):
         pass
     sf = Path(os.environ.get("HB_STATE", "")) / "started.json"
     try:
-        rec = json.loads(sf.read_text())
+        rec = read_json_retry(sf)
     except (OSError, ValueError):
         rec = {}
     path = rec.get("path") or hook.get("cwd") or os.getcwd()
@@ -969,9 +982,9 @@ def cmd_worker_report(_):
                  + (f"## Earlier rounds\n\n{earlier}\n\n" if earlier else "") + "## Commits since the worker started\n\n" + (commits or "none") + "\n")
     if rec:
         try:
-            rec = json.loads(sf.read_text())                 # again: `send` may have written "sent" while the git calls above ran
+            rec = read_json_retry(sf)                        # again: `send` may have written "sent" while the git calls above ran
             rec.update(report=f.name, reported=time.time())
-            sf.write_text(json.dumps(rec))
+            write_json_atomic(sf, rec)
         except (OSError, ValueError):
             pass
     return 0

@@ -3,6 +3,7 @@ import os
 import tempfile
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from common import Repo, hb
@@ -190,6 +191,19 @@ class UpdateOwn(UpdateBase):
         self.repo.git("pull", "-q", "--ff-only")
         rc, lines = self.update(since=self.repo.git("rev-parse", "HEAD~1"))
         self.assertTrue(any("no service windows" in l and "own update" not in l for l in lines), lines)
+
+    def test_manifest_units_are_restarted_by_update_and_restart(self):
+        hb.restart_services = lambda n, say: 0
+        hb.load_manifests = lambda: {"proj": {"units": ["stenographr-phone"]}}
+        calls = []
+        real = hb.subprocess.run
+        fake = lambda cmd, **k: (calls.append(cmd), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1] if cmd[0] == "systemctl" else real(cmd, **k)
+        with mock.patch.object(hb.subprocess, "run", fake):
+            rc, lines = self.merge_then_update(["app.py"])
+            self.assertEqual(hb.run_verb("proj", "restart", self.repo.r, lambda m: None), 0)
+        self.assertEqual(calls.count(["systemctl", "--user", "restart", "stenographr-phone.service"]), 2, calls)
+        self.assertIn("restarted stenographr-phone.service", lines)
+        self.assertFalse(any("no service windows" in l for l in lines), lines)
 
     def test_manual_pull_still_runs_it_once(self):
         self.update()                                          # records the commit

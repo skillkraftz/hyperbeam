@@ -4,6 +4,8 @@ path = "~/projects/stenographr"
 port = 3111     # `stenographr phone` listens here (README); no services: the dot only reflects the port
 url = "https://xps-1.tail9babd7.ts.net"     # `stenographr phone --tailscale` serves its phone page on tailnet port 443
 
+units = ["stenographr-phone"]     # user systemd units that `update` and `restart` restart (systemctl --user restart)
+
 [commands]
 install = 'uv tool install --editable ".[gpu]" --force'
 update = "stenographr update"
