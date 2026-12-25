@@ -285,5 +285,68 @@ class Demo(unittest.TestCase):
             shots.start_demo("sleep 30", 1)
 
 
+class Partial(unittest.TestCase):
+    """--only, parallel processes, and a run that stops early keeps what it took."""
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=str(HERE / "fixtures")))
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}/"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def run_main(self, pages, *extra):
+        out = Path(tempfile.mkdtemp()) / "run"
+        spec = json.dumps({"project": "t", "base": self.base, "pages": pages, "phone_widths": [390]})
+        rc = shots.main(["--spec", spec, "--out", str(out), *extra])
+        return rc, out
+
+    def names(self, out):
+        return sorted(p.name for p in out.glob("*.png") if not p.name.startswith("sheet-"))
+
+    def test_only_takes_the_named_pages(self):
+        rc, out = self.run_main(PAGES[:4], "--only", "tiny,clean")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.names(out), ["clean-desktop.png", "clean-phone-390.png", "tiny-desktop.png", "tiny-phone-390.png"])
+        self.assertNotIn("overflow", (out / "checks.md").read_text())
+
+    def test_only_with_an_unknown_page_names_it_and_the_known_ones(self):
+        with self.assertRaises(SystemExit) as c:
+            self.run_main(PAGES[:2], "--only", "tiny,nope")
+        self.assertIn("no page nope", str(c.exception))
+        self.assertIn("overflow", str(c.exception))
+
+    def test_parallel_processes_give_every_picture_and_the_same_findings_as_one(self):
+        old = shots.CHUNK
+        shots.CHUNK = 1
+        try:
+            rc4, out4 = self.run_main(PAGES[:6], "--jobs", "4")
+            rc1, out1 = self.run_main(PAGES[:6], "--jobs", "1")
+        finally:
+            shots.CHUNK = old
+        self.assertEqual((rc4, rc1), (0, 0))
+        self.assertEqual(self.names(out4), self.names(out1))
+        self.assertEqual(len(self.names(out4)), 12)
+        self.assertEqual(json.loads((out4 / "checks.json").read_text()), json.loads((out1 / "checks.json").read_text()))
+        self.assertFalse(list(out4.glob(".part-*")))
+
+    def test_stopping_early_keeps_finished_pictures_and_lists_the_missing_ones(self):
+        slow = [{"name": "slow1", "path": "/clean.html", "actions": ["wait:60000"]}, {"name": "slow2", "path": "/clean.html", "actions": ["wait:60000"]}]
+        pages = [{"name": "tiny", "path": "/tiny.html"}, {"name": "clean", "path": "/clean.html"}] + slow
+        old = shots.CHUNK
+        shots.CHUNK = 1
+        try:
+            rc, out = self.run_main(pages, "--jobs", "4", "--deadline", "15")
+        finally:
+            shots.CHUNK = old
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.names(out)[:4], ["clean-desktop.png", "clean-phone-390.png", "tiny-desktop.png", "tiny-phone-390.png"])
+        self.assertEqual((out / "missing.txt").read_text().split(), ["slow1-phone-390", "slow1-desktop", "slow2-phone-390", "slow2-desktop"])
+        self.assertIn("INCOMPLETE", (out / "checks.md").read_text())
+        self.assertTrue((out / "sheet-desktop.png").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
