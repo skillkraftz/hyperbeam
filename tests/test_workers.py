@@ -444,6 +444,43 @@ class Report(unittest.TestCase):
         self.assertEqual(hb.section(text, "Claude's final message"), "second answer")
         self.assertEqual(hb.section(text, "Earlier rounds"), "first answer, again")
 
+    def _wake_transcript(self, with_followup=True):
+        a = lambda i, t: {"type": "assistant", "message": {"id": i, "role": "assistant", "content": [{"type": "text", "text": t}]}}
+        recs = [{"type": "user", "message": {"role": "user", "content": "go"}}, a("m1", "SUMMARY: what changed, tests, what to try"),
+                {"type": "assistant", "message": {"id": "m2", "role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}},
+                {"type": "user", "message": {"role": "user", "content": "<task-notification>background command finished</task-notification>"}}]
+        if with_followup:
+            recs.append(a("m3", "FOLLOWUP: the background run passed."))
+        self.transcript.write_text("\n".join(json.dumps(r) for r in recs))
+
+    def test_a_wake_up_after_the_summary_keeps_both_messages_and_a_second_stop_updates_the_same_report(self):
+        self.start()
+        self._wake_transcript(False)
+        self.stop(json.dumps({"transcript_path": str(self.transcript)}))
+        (f,) = list(self.reports.glob("*.md"))
+        self._wake_transcript(True)
+        self.stop(json.dumps({"transcript_path": str(self.transcript)}))
+        (f2,) = list(self.reports.glob("*.md"))
+        self.assertEqual(f, f2)
+        msg = hb.section(f2.read_text(), "Claude's final message")
+        self.assertIn("SUMMARY: what changed", msg)
+        self.assertLess(msg.index("SUMMARY"), msg.index("FOLLOWUP"))
+        self.assertNotIn("tool_use", msg)
+
+    def test_the_pr_is_found_by_the_branch_when_the_message_does_not_name_it(self):
+        self.start()
+        self.repo.git("checkout", "-q", "fix-thing")
+        self._wake_transcript(True)
+        bindir = Path(tempfile.mkdtemp())
+        (bindir / "gh").write_text('#!/bin/sh\necho "$@" > "$GH_LOG"\necho https://github.com/me/proj/pull/155\n')
+        (bindir / "gh").chmod(0o755)
+        log = bindir / "log"
+        with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}", "GH_LOG": str(log)}):
+            self.stop(json.dumps({"transcript_path": str(self.transcript)}))
+        (f,) = list(self.reports.glob("*.md"))
+        self.assertIn("PR: https://github.com/me/proj/pull/155", f.read_text())
+        self.assertIn("--head", log.read_text())
+
     def test_a_commit_on_an_unrelated_branch_from_before_the_start_is_not_listed(self):
         self.start()                                                # fix-thing (with its commit) existed at the start
         self.repo.git("checkout", "-qb", "mine")

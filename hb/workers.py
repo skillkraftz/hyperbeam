@@ -1045,13 +1045,20 @@ def cmd_worker_report(_):
     tp = hook.get("transcript_path") or ""
     msg = ""
     try:
-        msg = last_assistant_message(tp) if tp else ""
+        msg = last_assistant_message(tp, every=True) if tp else ""
     except OSError:
         pass
     msg = msg or hook.get("last_assistant_message") or "(no final message found)"
     branch = git_out(path, "rev-parse", "--abbrev-ref", "HEAD") or "-"
     commits = worker_commits(path, rec)
     pr = next(iter(re.findall(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+", msg)), "none")
+    if pr == "none" and branch not in ("-", "HEAD", "main") and shutil.which("gh"):   # the message does not name it: ask GitHub by the branch
+        try:
+            r = subprocess.run(["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "-q", ".[0].url"], cwd=path, capture_output=True, text=True,
+                               timeout=20, stdin=subprocess.DEVNULL)
+            pr = r.stdout.strip() or "none"
+        except (OSError, subprocess.SubprocessError):
+            pass
     task = rec.get("task") or "worker task"
     slug = re.sub(r"[^a-z0-9]+", "-", task.lower()).strip("-")[:40] or "report"
     Path(d).mkdir(parents=True, exist_ok=True)

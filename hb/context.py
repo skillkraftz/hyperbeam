@@ -161,7 +161,7 @@ def is_human_prompt(o):
     return not t.lstrip().startswith(NOT_PROMPT)
 
 
-def last_assistant_message(f):
+def last_assistant_message(f, every=False):
     """Claude's final text answer in the user's last real prompt's turn (the PR report), not a reply to a notice that arrived after it.
     After the last human prompt the assistant's messages are looked at in order (one API message = the records sharing its id; thinking and tool calls
     are left out). A notice (a finished background task, a monitor) is not a prompt: a reply to it - text, short or after no work, written once
@@ -200,6 +200,8 @@ def last_assistant_message(f):
     texts = [msgs[k] for k in order if msgs[k]["text"]]
     if not texts:
         return ""
+    if every:                               # a report: every message after the last prompt (a summary, then the reply to a background wake-up), tool calls left out
+        return "\n\n".join("\n\n".join(m["text"]) for m in texts).strip() + "\n"
     ok = [m for m in texts if not (m["notice"] and (not m["worked"] or len("\n\n".join(m["text"])) < 200))]
     pick = (ok or texts)[-1]
     return "\n\n".join(pick["text"]).strip() + "\n"
