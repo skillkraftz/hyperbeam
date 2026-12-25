@@ -2,8 +2,11 @@
 id: 2026-12-24-lab-browsers-current
 status: implemented
 topic: lab
-prs: []
+prs: [148]
 ---
+
+# The lab keeps Playwright's Chromium current by itself
+
 ## Decision
 Every `lab run` first runs `tools/labbrowsers` on the project's copy: it installs the Chromium build each Playwright there wants into the shared cache, or, if that fails, symlinks the newest installed build and prints one warning line.
 
