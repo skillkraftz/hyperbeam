@@ -305,6 +305,8 @@ def main():
     td.add_argument("--yes", action="store_true", help="delete what is listed (never a dirty worktree, an unmerged or the checked-out branch)")
     td.add_argument("--remote", action="store_true", help="also delete merged remote branches (never for a project with hold = true in its manifest)")
     td.add_argument("--verbose", action="store_true", help="list every line, not only the counts")
+    td.add_argument("--no-fetch", action="store_true", help="do not fetch origin first (faster; merged-ness is as of the last fetch)")
+    td.add_argument("--old", type=float, metavar="DAYS", help="also list worktrees with no worker and no change for DAYS days (with --yes, remove the clean ones with nothing only local; dirty or unpushed ones are only listed) and the loose files in ~/.cache/hyperbeam-work (deleted with --yes when older)")
     td.set_defaults(f=cmd_tidy)
     ss = sub.add_parser("status", help="running sessions and the state of their workers")
     ss.add_argument("--json", action="store_true", help="one object per project: ports, services, dot, worker, git (for dashbeam)")

@@ -28,7 +28,8 @@ def turn(text):
     global n
     n += 1
     hook(os.environ["FAKE_UPS"])
-    open(out + f"/turn-{n}.txt", "w").write(text)
+    open(out + f"/turn-{n}.tmp", "w").write(text)
+    os.replace(out + f"/turn-{n}.tmp", out + f"/turn-{n}.txt")      # atomic: a test that sees the file sees all of it (an empty one made test_hand_off_approved flaky)
     m = re.search(r"Answer file: (\S+)", text)
     if m and os.path.exists(out + "/answer.json"):
         open(m.group(1), "w").write(open(out + "/answer.json").read())
