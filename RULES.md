@@ -43,7 +43,7 @@
   this file; if the project's CLAUDE.md disagrees, the project is brought in line (see ALIGN.md).
 - Manual test checklists use real, runnable commands. No placeholders (no `...`, no `<name>`).
 - Never run `git worktree remove --force` or delete a worktree that has uncommitted changes. Commit or stash
-  first.
+  first. (The one exception is hyperbeam's own `close` and `tidy`, which use `--force` only after checking that the tree is clean and has nothing only local; ignored files such as .venv are why.)
 
 ## Working with the user
 - The user often dictates: messages are long and loose. Extract the intent and follow his actual

@@ -99,7 +99,7 @@ func parse(s string) (record, error) {
 	var r record
 	lines := strings.Split(s, "\n")
 	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
-		return r, fmt.Errorf("no front matter (the file must start with ---)")
+		return r, fmt.Errorf("no front matter (the file must start with ---). Expected first lines:\n---\nid: <the file name without .md>\nstatus: implemented\ntopic: <topic>\nprs: [N]\n---\n# <title>")
 	}
 	i := 1
 	for ; i < len(lines) && strings.TrimSpace(lines[i]) != "---"; i++ {
@@ -163,7 +163,7 @@ func check(recs []record) []string {
 			errs = append(errs, r.id+": topic is missing")
 		}
 		if r.title == "" {
-			errs = append(errs, r.id+": no # title line")
+			errs = append(errs, r.id+": no # title line. After the closing --- of the front matter add a line like: # Title of the decision")
 		}
 		if r.status == "superseded" && len(r.collapsedInto) == 0 && r.code == "" {
 			errs = append(errs, r.id+": superseded, but it does not say what it collapsed into (collapsed_into: or code:)")
