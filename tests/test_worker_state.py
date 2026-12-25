@@ -91,6 +91,19 @@ class WorkerState(unittest.TestCase):
         self.age(30)
         self.assertEqual(hb.worker_state("proj")[:2], ("finished", "done (1 background shell(s) still running)"))   # stuck without CPU for 3 min
 
+    def test_busy_process_with_a_pane_silent_for_10_minutes_is_done(self):
+        self.pane = "final message\n" + self.FOOT
+        self.procs = [(10, "5", 100, False)]
+        self.assertEqual(self.state(), "working")
+        self.age(hb.BG_DONE_AFTER - 30)
+        self.procs = [(10, "5", 900, False)]                            # ticks keep moving
+        self.assertEqual(self.state(), "working")                       # silent for less than 10 minutes
+        self.age(60)
+        self.procs = [(10, "5", 1900, False)]
+        self.assertEqual(hb.worker_state("proj")[:2], ("finished", "done (1 background shell(s) still running, still using CPU)"))
+        self.pane = "something new\n" + self.FOOT                      # the pane moved again: working
+        self.assertEqual(self.state(), "working")
+
     def test_idle_server_is_done(self):
         self.pane = "PR opened\n" + self.FOOT
         self.procs = [(20, "7", 50, True)]
