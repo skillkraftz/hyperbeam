@@ -32,6 +32,23 @@ DEFAULT_FILE = HERE / "config.default.toml"      # in the repo: defaults, never 
 CONFIG_FILE = Path(os.environ.get("HB_CONFIG", Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "hyperbeam" / "config.toml"))   # the user's settings (HB_CONFIG is for tests)
 
 
+def write_json_atomic(f, obj):
+    """Write JSON to f through a temp file and a rename: a reader (another hook, `wait`) never sees it half-written."""
+    f = Path(f)
+    tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(obj))
+    os.replace(tmp, f)
+
+
+def read_json_retry(f):
+    """JSON from f; a failed read or parse is tried once more. Raises OSError/ValueError as json.loads does."""
+    try:
+        return json.loads(Path(f).read_text())
+    except (OSError, ValueError):
+        time.sleep(0.05)
+        return json.loads(Path(f).read_text())
+
+
 def read_toml(f):
     try:
         return tomllib.loads(Path(f).read_text())

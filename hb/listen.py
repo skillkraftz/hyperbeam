@@ -186,7 +186,7 @@ def pane_ready(pane):
     if not claude_in_pane(pane):
         return False
     screen = tmux("capture-pane", "-p", "-e", "-t", pane, check=False).stdout
-    return "esc to interrupt" not in screen and parse_input_box(screen) == ""
+    return not status_line_working(screen) and parse_input_box(screen) == ""
 
 
 def paste_to(pane, text):

@@ -428,6 +428,8 @@ def main():
     sv.add_argument("session", nargs="?")
     sv.set_defaults(f=cmd_save)
     argv = sys.argv[1:]
+    if argv and argv[0] == "recall":                # `hyperbeam recall ...` is `hyperbeam tool recall ...`
+        argv = ["tool", *argv]
     if argv and argv[0] not in sub.choices and ("/" in argv[0] or argv[0] in (".", "~")) and Path(argv[0]).expanduser().is_dir():
         # `hyperbeam <dir>`: that folder's projects for this run (the sidebar and its menu inherit it through the environment)
         global ROOT

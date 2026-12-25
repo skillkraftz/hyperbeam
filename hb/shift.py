@@ -215,7 +215,7 @@ def manager_busy(pane=None):
     pane = pane or manager_pane()
     if not pane or not claude_in_pane(pane):
         return False
-    return "esc to interrupt" in tmux("capture-pane", "-p", "-e", "-t", pane, check=False).stdout
+    return status_line_working(tmux("capture-pane", "-p", "-e", "-t", pane, check=False).stdout)
 
 
 def shift_paste(msg, wait=SHIFT_WAIT, say=print):

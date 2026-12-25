@@ -88,6 +88,17 @@ def restart_services(name, say):
     return n
 
 
+def restart_units(name, say):
+    """`systemctl --user restart` for each user unit in the manifest's `units` (names without .service). -> number restarted."""
+    n = 0
+    for u in (load_manifests().get(name) or {}).get("units", []):
+        unit = u if "." in u else f"{u}.service"
+        r = subprocess.run(["systemctl", "--user", "restart", unit], capture_output=True, text=True)
+        say(f"restarted {unit}" if not r.returncode else f"could not restart {unit}: {(r.stderr or r.stdout).strip()[:160]}")
+        n += not r.returncode
+    return n
+
+
 def _recorded_commit(name, path):
     """The commit hyperbeam last updated or installed this project at, or None."""
     try:
@@ -200,8 +211,9 @@ def verb_update(name, path, say, since=None):
     if "uv.lock" in git_out(path, "status", "--porcelain", "--untracked-files=no"):
         say(f"uv.lock is stale on {base}: needs a lock PR")
     if changed:
-        if not restart_services(name, say):
-            say("no service windows of hyperbeam's to restart" + (" (the project's own update restarts what it manages, e.g. a systemd service)" if own else ""))
+        n = restart_services(name, say) + restart_units(name, say)
+        if not n:
+            say("no service windows or units to restart" + (" (hyperbeam restarts none for this project: only the project's own update may restart what it manages; list systemd user units in the manifest as units = [...])" if own else ""))
     else:
         say("nothing changed: nothing installed, no services restarted")
     _record_commit(name, path)
@@ -262,7 +274,7 @@ def run_verb(name, verb, path=None, say=print, since=None):
     if verb == "help":
         return verb_help(name, path, say)
     if verb == "restart":
-        return 0 if restart_services(name, say) else (say("no running service windows to restart") or 1)
+        return 0 if restart_services(name, say) + restart_units(name, say) else (say("no running service windows or units to restart") or 1)
     cmd, src = verb_command(name, path, verb)
     if not cmd:
         say(f"{verb}: {src}")

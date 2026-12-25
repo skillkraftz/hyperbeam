@@ -135,6 +135,27 @@ class WorkerState(unittest.TestCase):
         self.assertEqual(hb.worker_state("proj")[:2], ("finished", ""))
         self.assertFalse((self.wd / "bgstate.json").exists())
 
+    RULE = "\u2500" * 60
+    IDLE_BOX = RULE + "\n\u276f \n" + RULE + "\n  andy@xps:/home/andy/projects/hyperbeam\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\n"
+
+    def test_quoted_hint_in_the_last_message_is_not_working(self):
+        """The real cause of a 90-minute busy worker: the final message quoted the hint as prose and the whole screen was searched."""
+        self.screen = ("\u25cf Done. Until it is merged my message must not contain the phrase esc to interrupt, so I wrote it\n"
+                       "  differently; the old check matched esc to interrupt anywhere on screen.\n\n" + self.IDLE_BOX)
+        self.assertFalse(hb.status_line_working(self.screen))
+        self.pane = "final\n"
+        self.assertEqual(self.state(), "finished")
+
+    def test_real_spinner_above_the_box_is_working(self):
+        spin = "* Thundering\u2026 (2s \u00b7 \u2193 119 tokens \u00b7 esc to interrupt)\n\n"
+        self.assertTrue(hb.status_line_working("\u25cf did a thing\n\n" + spin + self.IDLE_BOX))
+        self.screen = "\u25cf did a thing\n\n" + spin + self.IDLE_BOX
+        self.assertEqual(self.state(), "working")
+
+    def test_footer_hint_under_the_box_is_working(self):
+        box = self.IDLE_BOX.replace("(shift+tab to cycle)", "(shift+tab to cycle) \u00b7 esc to interrupt \u00b7 \u2190 for agents")
+        self.assertTrue(hb.status_line_working("* Thundering\u2026 (2s)\n\n" + box))
+
     def test_esc_to_interrupt_on_screen_means_working_although_stop_fired(self):
         self.screen = "● thinking\n  ⏵⏵ bypass permissions on · esc to interrupt\n"
         self.assertEqual(self.state(), "working")
@@ -211,6 +232,43 @@ class WorkerState(unittest.TestCase):
         with mock.patch.object(hb, "pane_quiet", lambda s: 25 * 60), mock.patch.object(hb, "WAIT_POLL", 0.05), contextlib.redirect_stderr(err):
             self.assertEqual(hb.cmd_wait(types.SimpleNamespace(names=["proj"], timeout=0.1)), 1)
         self.assertIn("still working: proj (pane last changed 25m ago)", err.getvalue())
+
+    SUGGEST = "\u2500" * 40 + "\n\u276f \x1b[2mFix the false blocked in wait and the stenographr restart\x1b[22m\n" + "\u2500" * 40 + "\n  \u23f5\u23f5 bypass permissions on\n"
+
+    def test_idle_prompt_with_a_suggestion_and_a_report_is_done(self):
+        self.screen = self.pane = self.SUGGEST
+        # `send` was followed by a Stop whose report is newer, but the `prompted` write was lost: still done
+        self.set("waiting finished responding\n", sent=time.time() - 40, prompted=0, report="r.md", reported=time.time() - 10)
+        self.assertEqual(hb.worker_state("proj")[:2], ("finished", ""))
+
+    def test_waiting_hook_state_with_esc_to_interrupt_or_no_question_is_working(self):
+        self.set("waiting needs your input or permission\n")
+        self.screen = "\u25cf Bash(sleep 600)\n  esc to interrupt\n"
+        self.assertEqual(hb.worker_state("proj")[0], "working")
+        self.screen = self.BOX                              # the prompt was answered, nothing is asked
+        self.assertEqual(hb.worker_state("proj")[0], "working")
+        self.screen = self.PERMISSION                       # a real question stands there
+        self.assertEqual(hb.worker_state("proj")[0], "blocked")
+
+    def test_started_json_is_written_through_a_rename(self):
+        f = self.wd / "x.json"
+        seen = []
+        real = os.replace
+        with mock.patch.object(os, "replace", lambda a, b: (seen.append((Path(a).read_text(), Path(a).name != f.name)), real(a, b))[1]):
+            hb.write_json_atomic(f, {"a": 1})
+        self.assertEqual(seen, [('{"a": 1}', True)])        # the data was complete in the temp file before it got the real name
+        self.assertEqual(json.loads(f.read_text()), {"a": 1})
+        self.assertEqual([p.name for p in self.wd.glob("*.tmp")], [])
+
+    def test_read_is_retried_once(self):
+        f = self.wd / "started.json"
+        real, calls = Path.read_text, []
+        def flaky(p, *a, **k):
+            calls.append(1)
+            return "{" if len(calls) == 1 else real(p, *a, **k)
+        with mock.patch.object(Path, "read_text", flaky):
+            self.assertEqual(hb.read_json_retry(f)["time"], self.rec["time"])
+        self.assertEqual(len(calls), 2)
 
     def test_prompt_hook_records_prompted_only_for_the_workers_session(self):
         import io, sys
