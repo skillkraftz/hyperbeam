@@ -213,7 +213,7 @@ def verb_update(name, path, say, since=None):
     if changed:
         n = restart_services(name, say) + restart_units(name, say)
         if not n:
-            say("no service windows or units to restart" + (" (hyperbeam restarts none for this project: only the project's own update may restart what it manages; list systemd user units in the manifest as units = [...])" if own else ""))
+            say("hyperbeam restarted nothing; the project's own update handles its service" if own else "no service windows or units to restart")
     else:
         say("nothing changed: nothing installed, no services restarted")
     _record_commit(name, path)

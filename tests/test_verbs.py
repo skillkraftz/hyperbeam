@@ -185,7 +185,8 @@ class UpdateOwn(UpdateBase):
     def test_no_service_windows_message_names_the_own_update(self):
         hb.restart_services = lambda n, say: 0
         rc, lines = self.merge_then_update(["app.py"])
-        self.assertTrue(any("own update" in l and "systemd" in l for l in lines), lines)
+        self.assertIn("hyperbeam restarted nothing; the project's own update handles its service", lines)
+        self.assertFalse(any("units" in l for l in lines), lines)
         self.own = None
         self.repo.merge_pr(7, ["uv.lock"])
         self.repo.git("pull", "-q", "--ff-only")
