@@ -29,12 +29,34 @@ class PathDeps(unittest.TestCase):
         self.t = Path(tempfile.mkdtemp()).resolve()
 
     def test_finds_siblings_transitively_and_skips_the_rest(self):
-        pyproject(self.t / "jam", a="../yamaha", b="../mpc", c="/abs/x", d="../missing", e="sub/inner")
+        pyproject(self.t / "jam", a="../yamaha", b="../mpc", d="../missing", e="sub/inner")
         pyproject(self.t / "yamaha", z="../midi")
         pyproject(self.t / "mpc")
         pyproject(self.t / "midi")
         got = dict(hb.lab_path_deps(self.t / "jam"))
         self.assertEqual(got, {"yamaha": self.t / "yamaha", "mpc": self.t / "mpc", "midi": self.t / "midi"})
+
+    def test_absolute_paths_under_the_projects_folder_are_staged_others_refused(self):
+        with mock.patch.object(hb, "ROOT", self.t):
+            pyproject(self.t / "jam", a=f"{self.t}/yamaha/sub")
+            pyproject(self.t / "yamaha")
+            self.assertEqual(hb.lab_path_deps(self.t / "jam"), [("yamaha", self.t / "yamaha")])
+            self.assertIn('path = "../yamaha/sub"', hb.lab_rewrite_abs((self.t / "jam" / "pyproject.toml").read_text()))
+            pyproject(self.t / "bad", a="/etc/x")
+            with self.assertRaisesRegex(hb.LabDepError, "outside"):
+                hb.lab_path_deps(self.t / "bad")
+            pyproject(self.t / "bad2", a=f"{self.t}/../elsewhere")
+            with self.assertRaises(hb.LabDepError):
+                hb.lab_path_deps(self.t / "bad2")
+
+    def test_lab_run_refuses_a_dependency_outside_the_projects_folder(self):
+        pyproject(self.t / "jam", a="/etc/x")
+        ns = types.SimpleNamespace(action="run", dir=str(self.t / "jam"), name=None, why="t", fresh=False, timeout=5, cmd=["--", "true"], quiet=True)
+        calls = []
+        with mock.patch.object(hb.subprocess, "run", lambda c, *a, **k: calls.append(list(c)) or subprocess.CompletedProcess(c, 0, "", "")), \
+                mock.patch.object(hb, "lab_xvfb", return_value=True), mock.patch.object(hb, "lab_ready", return_value=None), mock.patch.object(hb, "lab_ensure_shims"):
+            self.assertEqual(hb.cmd_lab(ns), 2)
+        self.assertFalse([c for c in calls if c and c[0] == "rsync"])
 
     def test_no_pyproject_or_no_sources(self):
         (self.t / "p").mkdir()

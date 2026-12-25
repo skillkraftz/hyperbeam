@@ -34,9 +34,45 @@ def lab_copy_name(src):
     return name if src.name == name else f"{name}--{src.name}"
 
 
+class LabDepError(Exception):
+    pass
+
+
+def lab_abs_dep(rel):
+    """For an absolute path dependency: its folder name under ROOT, or None for a relative path. Outside ROOT: LabDepError."""
+    if not rel or not Path(rel).is_absolute():
+        return None
+    try:
+        parts = Path(os.path.normpath(rel)).relative_to(ROOT).parts
+    except ValueError:
+        parts = ()
+    if not parts:
+        raise LabDepError(f"path dependency {rel} is outside {ROOT}: the lab stages only folders under {ROOT}. Move the dependency there or use a published package.")
+    return parts[0]
+
+
+def lab_rewrite_abs(text):
+    """pyproject text with `path = "<ROOT>/name/..."` turned into `path = "../name/..."`: in the lab the staged dependencies sit beside the project's copy
+    (the user's home is not visible there). Only the lab's copy is rewritten."""
+    root = re.escape(str(ROOT).rstrip("/"))
+    return re.sub(rf'(path\s*=\s*["\']){root}/', r"\1../", text)
+
+
+def lab_patch_abs(src, dest):
+    """After the sync: rewrite absolute path dependencies in the lab copy's pyproject.toml (the next sync restores the original, and this runs again)."""
+    try:
+        text = (Path(src) / "pyproject.toml").read_text()
+    except OSError:
+        return
+    new = lab_rewrite_abs(text)
+    if new != text:
+        subprocess.run(lab_sudo("tee", f"{dest}/pyproject.toml"), input=new, text=True, stdout=subprocess.DEVNULL)
+
+
 def lab_path_deps(src, seen=None):
-    """Sibling folders a project needs, from the `path = "../name"` entries of [tool.uv.sources], transitively: [(name, real folder)]. Only ../name paths are
-    staged (next to the project's lab copy). The folder is looked for beside the project; for a worktree, beside the main checkout. A missing one is skipped."""
+    """Sibling folders a project needs, from the `path = ...` entries of [tool.uv.sources], transitively: [(name, real folder)]. `../name` and absolute paths
+    under the projects folder (ROOT) are staged next to the project's lab copy (lab_patch_abs rewrites the absolute ones there). The folder is looked for
+    beside the project; for a worktree, beside the main checkout. A missing one is skipped. An absolute path outside ROOT raises LabDepError."""
     src, seen = Path(src), seen if seen is not None else {}
     try:
         srcs = tomllib.loads((src / "pyproject.toml").read_text()).get("tool", {}).get("uv", {}).get("sources", {})
@@ -46,10 +82,11 @@ def lab_path_deps(src, seen=None):
     main = Path(r.stdout.strip()).parent if r.returncode == 0 and r.stdout.strip() else src
     for spec in srcs.values():
         rel = spec.get("path") if isinstance(spec, dict) else None
-        parts = Path(rel).parts if rel and not Path(rel).is_absolute() else ()
+        ab = lab_abs_dep(rel)
+        parts = ("..", ab) if ab else Path(rel).parts if rel and not Path(rel).is_absolute() else ()
         if len(parts) < 2 or parts[0] != ".." or parts[1] in ("..", ".") or parts[1] in seen:
             continue
-        real = next((b / parts[1] for b in (src.parent, main.parent) if (b / parts[1]).is_dir()), None)
+        real = next((b / parts[1] for b in ((ROOT, src.parent, main.parent) if ab else (src.parent, main.parent)) if (b / parts[1]).is_dir()), None)
         if real is None:
             continue
         seen[parts[1]] = real.resolve()
@@ -767,6 +804,11 @@ def cmd_lab(a):
     if src in (Path("/"), Path.home()):
         print(f"refusing to copy {src} into the lab: give the project or worktree directory")
         return 2
+    try:
+        deps = lab_path_deps(src)
+    except LabDepError as e:
+        print(f"lab: {e}", file=sys.stderr)
+        return 2
     name = re.sub(r"[^A-Za-z0-9._-]", "_", a.name or lab_copy_name(src))
     dest = f"{LAB_HOME}/projects/{name}"
     if a.name and a.name not in lab_prune_keep() and a.name != lab_copy_name(src):
@@ -791,7 +833,8 @@ def cmd_lab(a):
     if sync.returncode:
         print(f"lab: copying {src} failed:\n{sync.stderr.strip()[-400:]}", file=sys.stderr)
         return 1
-    for dep, real in lab_path_deps(src):       # uv path dependencies (../dep) sit next to the project's copy, as they do on the machine
+    lab_patch_abs(src, dest)
+    for dep, real in deps:                     # uv path dependencies (../dep, or absolute under ROOT) sit next to the project's copy
         if real == src or dep == name:
             continue
         subprocess.run(lab_sudo("mkdir", "-p", "-m750", f"{LAB_HOME}/projects/{dep}"), stdin=subprocess.DEVNULL)
@@ -800,6 +843,7 @@ def cmd_lab(a):
         if r.returncode:
             print(f"lab: copying the path dependency {real} failed:\n{r.stderr.strip()[-400:]}", file=sys.stderr)
             return 1
+        lab_patch_abs(real, f"{LAB_HOME}/projects/{dep}")
     lab_ensure_shims()
     if (TOOLS_SRC).is_dir():                   # tools/ goes in with every run: `hyperbeam tool NAME` (or $HB_TOOLS/NAME/NAME) works in the lab
         subprocess.run(["rsync", "-a", "--delete", "-e", str(HERE / "lab/sudo-hblab"), f"{TOOLS_SRC}/", f"lab:{LAB_HOME}/tools/"], capture_output=True, stdin=subprocess.DEVNULL)
