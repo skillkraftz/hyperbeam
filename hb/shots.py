@@ -81,15 +81,27 @@ def cmd_shots(a):
     dest = shots_dest(name)
     out_in_lab = f"{LAB_HOME}/shots-out/{name}/{dest.name}"
     cmd = ["--", f"{LAB_HOME}/tools/shots/shots", "--spec", json.dumps(spec), "--out", out_in_lab]
+    only = [n.strip() for n in (getattr(a, "only", None) or "").split(",") if n.strip()]
+    known = [p["name"] for p in spec["pages"]]
+    if [n for n in only if n not in known]:
+        print(f"hyperbeam shots: no page {', '.join(n for n in only if n not in known)} in {spec['mode']} mode (pages: {', '.join(known)})", file=sys.stderr)
+        return 2
+    cmd += ["--only", ",".join(only)] * bool(only) + ["--jobs", str(getattr(a, "jobs", 0))] * bool(getattr(a, "jobs", None))
+    cmd += ["--deadline", str(max(30, a.timeout - max(30, a.timeout // 10)))]      # the tool stops itself before the lab kills it, so it can keep what it has
     cmd += ["--zip"] * bool(a.zip) + ["--readme"] * bool(a.readme) + ["--full"] * bool(getattr(a, "full", False))
     ns = types.SimpleNamespace(action="run", dir=str(proj), name=name, why=f"shots {name} {spec['mode']}", fresh=False, timeout=a.timeout, cmd=cmd,
                                collect=out_in_lab, collect_to=dest, quiet=False)
     rc = cmd_lab(ns)
-    if rc or not (dest / "checks.md").is_file():
-        shutil.rmtree(dest, ignore_errors=True)  # no partial folder left behind, `latest` stays where it was
+    if not dest.is_dir() or not any(dest.glob("*.png")):
+        shutil.rmtree(dest, ignore_errors=True)  # nothing was taken: no empty folder left behind, `latest` stays where it was
         print(f"hyperbeam shots: the lab run failed (exit {rc}); nothing saved", file=sys.stderr)
         return rc or 1
     dest.chmod(0o700)
+    if rc or not (dest / "checks.md").is_file():       # a timeout or crash: the finished pictures stay, and the missing ones are listed
+        miss = (dest / "missing.txt").read_text().split() if (dest / "missing.txt").is_file() else []
+        n = len([f for f in dest.glob("*.png") if not f.name.startswith(("sheet-", "readme-"))])
+        print(f"\nhyperbeam shots: INCOMPLETE (exit {rc}): {n} pictures kept in {dest}" + (f"; {len(miss)} missing: {', '.join(miss)}" if miss else "; the tool did not finish, so the list of missing pages was not written"), file=sys.stderr)
+        return rc or 1
     latest = dest.parent / "latest"
     try:
         if latest.is_symlink() or latest.exists():

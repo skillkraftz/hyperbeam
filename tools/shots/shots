@@ -5,7 +5,7 @@
 # ///
 """shots: headless Chromium pictures of a web app at phone and desktop size, DOM layout checks, contact sheets. Runs in the lab (hyperbeam shots calls it).
 
-  shots --spec JSON --out DIR [--zip] [--readme] [--full]
+  shots --spec JSON --out DIR [--zip] [--readme] [--full] [--only PAGE,PAGE] [--jobs N] [--deadline SECONDS]
 
 Pictures are viewport-sized (phone 390x844, 360x800, desktop 1280x800); --full takes the whole page. Actions run in the order listed (the same ones as dashbeam's tools/surfaces.py).
 
@@ -288,22 +288,66 @@ def run_action(page, act, step=300):
         return
     else:
         raise ValueError(f"unknown action {act!r}")
-    page.wait_for_timeout(step)
+    settle(page, step)
 
 
-def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False, waits=None):
-    """-> (findings, shots): findings [{page, size, kind, selector, why}], shots {(page, size): Path}."""
-    w = {"load": 600, "step": 300, "end": 0, **(waits or {})}      # ms: after the page loads, after each click/wait/scroll action, before the checks
-    findings, shots = [], {}
+def launch(pw):
     try:
-        br = pw.chromium.launch()
+        return pw.chromium.launch()
     except Exception:       # the Chromium this Playwright wants is not in the lab's cache: labbrowsers installs it (or the newest build stands in), then once more
         import playwright, subprocess
         subprocess.run([os.path.join(os.environ.get("HB_TOOLS", os.path.dirname(os.path.abspath(__file__)) + "/.."), "labbrowsers/labbrowsers"), os.path.dirname(playwright.__file__)])
-        br = pw.chromium.launch()
+        return pw.chromium.launch()
+
+
+# Waits for the page to be still instead of sleeping the whole time: web fonts loaded, CSS animations done, no DOM change for 400 ms; never longer than the cap (the manifest's wait).
+SETTLE_JS = """(cap) => new Promise(done => {
+  const t0 = performance.now(); let last = t0;
+  const mo = new MutationObserver(() => { last = performance.now(); });
+  mo.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+  const fin = () => { mo.disconnect(); done(); };
+  const tick = async () => {
+    const now = performance.now();
+    if (now - t0 >= cap) return fin();
+    let busy = false;
+    try { busy = document.fonts.status === 'loading' || document.getAnimations().some(a => a.playState === 'running' && a.effect && a.effect.getComputedTiming().iterations !== Infinity); } catch (_) {}
+    if (!busy && now - last >= %d) return fin();
+    setTimeout(tick, 40);
+  };
+  tick();
+})""" % 400
+
+
+def settle(page, cap):
+    """Wait for a still page, at most `cap` ms (the old fixed wait)."""
+    if cap <= 0:
+        return
+    try:
+        page.evaluate(SETTLE_JS, cap)
+    except Exception:           # the page navigated or closed under us: fall back to the fixed wait
+        page.wait_for_timeout(cap)
+
+
+def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False, waits=None, sink=None):
+    """-> (findings, shots): findings [{page, size, kind, selector, why}], shots {(page, size): Path}. One browser, every size one after the other."""
+    findings, shots = [], {}
+    br = launch(pw)
     for size, kw in sizes(widths).items():
+        f, s = shoot_size(br, base, pages, out, size, kw, full, waits, sink)
+        findings += f
+        shots.update(s)
+    br.close()
+    return findings, shots
+
+
+def shoot_size(br, base, pages, out, size, kw, full=False, waits=None, sink=None):
+    """One size, `pages` in the browser `br`. `sink(findings, key, path)` is called after each page (so a killed run keeps what was done)."""
+    w = {"load": 600, "step": 300, "end": 0, **(waits or {})}      # ms, the most to wait: after the page loads, after each click/wait/scroll action, before the checks
+    findings, shots = [], {}
+    if True:        # (one context per size)
         ctx = br.new_context(service_workers="block", **kw)      # a service worker would serve or refetch behind the shot
         for pg in pages:
+            n0 = len(findings)
             page = ctx.new_page()
             errs = []
             page.on("console", lambda m, errs=errs: errs.append(f"console: {m.text[:160]}") if m.type == "error" else None)
@@ -315,7 +359,7 @@ def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False, waits=None):
                     page.wait_for_load_state("networkidle", timeout=5000)
                 except Exception:
                     pass
-                page.wait_for_timeout(w["load"])
+                settle(page, w["load"])
                 page.evaluate("() => { window.__hbFixedAtLoad = new WeakSet([...document.querySelectorAll('body *')].filter(e => getComputedStyle(e).position === 'fixed')); }")
                 for act in pg.get("actions", []):
                     try:
@@ -323,8 +367,7 @@ def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False, waits=None):
                     except Exception as e:           # the picture is still taken: it shows what the person would see
                         findings.append({"page": pg["name"], "size": size, "kind": "action-failed", "selector": act, "why": str(e).splitlines()[0][:160]})
                         break
-                if w["end"]:
-                    page.wait_for_timeout(w["end"])
+                settle(page, w["end"])
                 f = out / f"{safe(pg['name'])}-{size}.png"
                 page.screenshot(path=str(f), full_page=full)
                 shots[(pg["name"], size)] = f
@@ -335,14 +378,101 @@ def shoot(pw, base, pages, out, widths=PHONE_WIDTHS, full=False, waits=None):
             for e in ([] if pg.get("expect_errors") else dict.fromkeys(errs)):      # expect_errors: the page fails on purpose (its errors are the point)
                 findings.append({"page": pg["name"], "size": size, "kind": "console-error", "selector": "console", "why": e})
             page.close()
+            if sink:
+                sink(findings[n0:], (pg["name"], size), shots.get((pg["name"], size)))
         ctx.close()
-    br.close()
     return findings, shots
 
 
-def checks_md(project, findings, pages, widths=PHONE_WIDTHS):
+CHUNK = 8            # pages per task: a size of a project with many pages is shared between the processes
+JOBS = 8             # browser processes at once (--jobs); dashbeam, 420 pictures: 4 jobs 174 s, 8 jobs 131 s, 12 jobs 98 s (+3 GB)
+
+
+def _part(args):
+    """One task in a worker process: its own Playwright and browser, one size, a few pages. Every finished page is appended to a file of its own (a killed process loses at most its current page)."""
+    base, pages, out, size, kw, full, waits = args
+    from playwright.sync_api import sync_playwright
+    part = Path(out) / f".part-{os.getpid()}.jsonl"
+
+    def sink(fs, key, path):
+        with open(part, "a") as f:
+            f.write(json.dumps({"findings": fs, "key": list(key), "path": str(path) if path else None}) + "\n")
+    with sync_playwright() as pw:
+        br = launch(pw)
+        try:
+            shoot_size(br, base, pages, Path(out), size, kw, full, waits, sink)
+        finally:
+            br.close()
+
+
+def _worker(q):
+    while True:
+        t = q.get()
+        if t is None:
+            return
+        try:
+            _part(t)
+        except Exception as e:
+            print(f"shots: a task failed ({t[3]}, {', '.join(p['name'] for p in t[1])}): {str(e).splitlines()[0][:150]}", file=sys.stderr)
+
+
+def _terminated(*_):
+    raise TimeoutError("terminated")
+
+
+def shoot_parallel(base, pages, out, widths=PHONE_WIDTHS, full=False, waits=None, jobs=JOBS, deadline=None):
+    """Like shoot(), in `jobs` processes (tasks: CHUNK pages of one size). -> (findings, shots, complete). Stops at `deadline` (time.time() value) or on SIGTERM: what was finished is kept, complete is False."""
+    import multiprocessing, threading
+    out = Path(out)
+    szs = sizes(widths)
+    tasks = [(base, pages[i:i + CHUNK], str(out), size, kw, full, waits) for i in range(0, len(pages), CHUNK) for size, kw in szs.items()]
+    ctx = multiprocessing.get_context("fork")
+    q = ctx.Queue()
+    n = max(1, min(jobs, len(tasks)))
+    for t in tasks:
+        q.put(t)
+    for _ in range(n):
+        q.put(None)
+    procs = [ctx.Process(target=_worker, args=(q,)) for _ in range(n)]
+    old = signal.signal(signal.SIGTERM, _terminated) if threading.current_thread() is threading.main_thread() else None
+    complete = True
+    try:
+        for p in procs:
+            p.start()
+        try:
+            for p in procs:
+                p.join(None if deadline is None else max(0, deadline - time.time()))
+            complete = not any(p.is_alive() for p in procs)
+        except (TimeoutError, KeyboardInterrupt):
+            complete = False
+        for p in procs:
+            if p.is_alive():
+                p.kill()
+                p.join()
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGTERM, old)
+    order = {(pg["name"], s): i for i, (pg, s) in enumerate((pg, s) for pg in pages for s in szs)}
+    findings, shots = [], {}
+    for part in sorted(out.glob(".part-*.jsonl")):
+        for line in part.read_text().splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:               # the line a killed process was writing
+                continue
+            findings += r["findings"]
+            if r["path"] and Path(r["path"]).is_file():
+                shots[tuple(r["key"])] = Path(r["path"])
+        part.unlink()
+    findings.sort(key=lambda f: order.get((f["page"], f["size"]), 0))
+    return findings, shots, complete
+
+
+def checks_md(project, findings, pages, widths=PHONE_WIDTHS, missing=()):
     ph = ", ".join(f"{w}x824" for w in widths)
     lines = [f"# {project}: layout checks", "", f"{len(findings)} findings on {len(pages)} pages (phone {ph} @3x, desktop 1440x900).", ""]
+    if missing:
+        lines += [f"**INCOMPLETE: {len(missing)} pictures missing** (run stopped early): " + ", ".join(missing), ""]
     for pg in pages:
         fs = [f for f in findings if f["page"] == pg["name"]]
         lines.append(f"## {pg['name']} ({pg['path']}): {len(fs)}")
@@ -561,7 +691,11 @@ def main(argv=None):
     ap.add_argument("--readme", action="store_true")
     ap.add_argument("--full", action="store_true", help="whole-page pictures (default: the viewport)")
     ap.add_argument("--widths", help="phone widths, e.g. 360,390 (default: the spec's phone_widths, else 390,360)")
+    ap.add_argument("--only", help="only these pages, by name, comma separated")
+    ap.add_argument("--jobs", type=int, default=JOBS, help=f"browser processes at once (default {JOBS})")
+    ap.add_argument("--deadline", type=float, help="seconds from now: stop then, keep the finished pictures, list the missing ones, exit 1")
     a = ap.parse_args(argv)
+    t0 = time.time()
     spec = json.loads(a.spec)
     out = Path(a.out)
     if out.exists() and not (out / MARKER).exists() and any(out.iterdir()):
@@ -572,6 +706,12 @@ def main(argv=None):
     fcntl.flock(lock, fcntl.LOCK_EX)
     clear_old(out)
     pages = spec["pages"]
+    if a.only:
+        want = [n.strip() for n in a.only.split(",") if n.strip()]
+        unknown = [n for n in want if n not in {p["name"] for p in pages}]
+        if unknown:
+            sys.exit(f"shots: no page {', '.join(unknown)} (pages: {', '.join(p['name'] for p in pages)})")
+        pages = [p for p in pages if p["name"] in want]
     try:
         check_actions(pages)
     except ValueError as e:
@@ -583,14 +723,15 @@ def main(argv=None):
             proc, base = start_demo(spec["demo"], spec.get("demo_timeout", 60))
         else:
             base = spec["base"]
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as pw:
-            findings, shots = shoot(pw, base, pages, out, widths, a.full, spec.get("waits"))
+        findings, shots, complete = shoot_parallel(base, pages, out, widths, a.full, spec.get("waits"), a.jobs, t0 + a.deadline if a.deadline else None)
     finally:
         if proc:
             stop_demo(proc)
     (out / "checks.json").write_text(json.dumps(findings, indent=1))
-    (out / "checks.md").write_text(checks_md(spec["project"], findings, pages, widths))
+    missing = [f"{pg['name']}-{size}" for pg in pages for size in sizes(widths) if (pg["name"], size) not in shots]
+    (out / "checks.md").write_text(checks_md(spec["project"], findings, pages, widths, missing))
+    if missing:
+        (out / "missing.txt").write_text("\n".join(missing) + "\n")
     made = make_sheets(shots, findings, pages, out, widths)
     if a.readme:
         cmp_, listing = make_compare(spec.get("readme_dir", "."), pages, spec.get("readme_images", {}), shots, out, widths)
@@ -598,7 +739,10 @@ def main(argv=None):
         (out / "readme-images.txt").write_text("".join(f"{i}\t{n or '(no matching page)'}\n" for i, n in listing))
     if a.zip:
         make_zip(out)
-    print(f"{len(findings)} findings; {len(shots)} pictures; sheets: " + ", ".join(p.name for p in made))
+    print(f"{len(findings)} findings; {len(shots)} pictures; sheets: " + ", ".join(p.name for p in made) + f"; {time.time() - t0:.0f} s")
+    if missing:
+        print(f"shots: INCOMPLETE, {len(missing)} of {len(pages) * len(sizes(widths))} pictures missing (the finished ones are kept): " + ", ".join(missing), file=sys.stderr)
+        return 1
     return 0
 
 

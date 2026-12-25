@@ -410,6 +410,8 @@ def main():
     ss.add_argument("--readme", action="store_true", help="also readme-compare.png: each README picture next to the page as it looks now")
     ss.add_argument("--full", action="store_true", help="whole-page pictures (default: viewport-sized, 390x844 phone, 360x800, 1280x800 desktop)")
     ss.add_argument("--widths", metavar="W,W", help="phone widths in px (default: the manifest's phone_widths, else 390,360), e.g. 360,390 or 390 alone")
+    ss.add_argument("--only", metavar="PAGE,PAGE", help="only these pages (names from the manifest)")
+    ss.add_argument("--jobs", type=int, metavar="N", help="browser processes at once (default: the tool's, 8)")
     ss.add_argument("--timeout", type=int, default=600)
     ss.set_defaults(f=cmd_shots)
     sr = sub.add_parser("_shot-render")

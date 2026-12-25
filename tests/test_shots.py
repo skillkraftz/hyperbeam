@@ -121,6 +121,43 @@ class Command(unittest.TestCase):
         self.assertEqual(sorted(x.name for x in (d / "p").iterdir()), ["2020-01-01-0000-1", "latest"])
         self.assertEqual(os.readlink(d / "p" / "latest"), "2020-01-01-0000-1")
 
+    def test_timeout_keeps_the_finished_pictures_and_lists_the_missing(self):
+        d = Path(tempfile.mkdtemp())
+        a = types.SimpleNamespace(project="p", live=False, demo=False, zip=False, readme=False, timeout=600)
+
+        def killed_lab(ns):                      # the tool was stopped: pictures and missing.txt, no (or an old) rc 0
+            to = Path(ns.collect_to)
+            to.mkdir(parents=True)
+            (to / "inbox-desktop.png").write_bytes(b"x")
+            (to / "missing.txt").write_text("inbox-phone-390\n")
+            return 1
+        err = io.StringIO()
+        with mock.patch.object(hb, "SHOTS_DIR", d), mock.patch.object(hb, "cmd_lab", killed_lab), mock.patch.object(hb, "load_manifests", lambda: {"p": MAN}), contextlib.redirect_stderr(err):
+            rc = hb.cmd_shots(a)
+        self.assertEqual(rc, 1)
+        kept = list((d / "p").glob("*/inbox-desktop.png"))
+        self.assertEqual(len(kept), 1)
+        self.assertIn("INCOMPLETE", err.getvalue())
+        self.assertIn("inbox-phone-390", err.getvalue())
+
+    def test_only_and_jobs_reach_the_tool_and_unknown_pages_are_refused(self):
+        d = Path(tempfile.mkdtemp())
+        cap = {}
+        name = MAN["shots"]["pages"][0]["name"]
+        a = types.SimpleNamespace(project="p", live=False, demo=False, zip=False, readme=False, timeout=600, only=name, jobs=3)
+        with mock.patch.object(hb, "SHOTS_DIR", d), mock.patch.object(hb, "cmd_lab", lambda ns: cap.update(ns=ns) or 1), mock.patch.object(hb, "load_manifests", lambda: {"p": MAN}), \
+                contextlib.redirect_stderr(io.StringIO()):
+            hb.cmd_shots(a)
+            cmd = cap["ns"].cmd
+            self.assertEqual(cmd[cmd.index("--only") + 1], name)
+            self.assertEqual(cmd[cmd.index("--jobs") + 1], "3")
+            self.assertEqual(cmd[cmd.index("--deadline") + 1], "540")        # 600 s minus 10%, so the tool stops before the lab kills it
+            a.only = "nope"
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(hb.cmd_shots(a), 2)
+            self.assertIn("no page nope", err.getvalue())
+
     def test_flags_reach_the_tool(self):
         d = Path(tempfile.mkdtemp())
         a = types.SimpleNamespace(project="p", live=False, demo=True, zip=True, readme=True, timeout=600)
