@@ -1,0 +1,6 @@
+path = "~/projects/papergoods"
+
+[commands]
+test = "uv run pytest -q"
+version = "uv run papergoods version"
+help = "uv run papergoods help"
