@@ -1,0 +1,12 @@
+# vevor-pnc: the print-and-cut web page for the Vevor cutter (127.0.0.1:3170, answers localhost and the tailnet name only).
+# hyperbeam owns the server. It used to run as the systemd user unit vevor-pnc.service (scripts/install-pnc-phone.sh): the service line first
+# disables that unit if it is there (errors ignored), so the two never fight for port 3170, then runs the installed command ~/.local/bin/vevor-pnc.
+# The phone link is the existing `tailscale serve --https=8460 http://127.0.0.1:3170`; dashbeam adds it on first tap only if missing (same mapping: nothing changes).
+path = "~/projects/vevor-linux-cutter"
+port = 3170
+share_port = 8460
+
+[[service]]
+name = "serve"
+cmd = "systemctl --user disable --now vevor-pnc.service >/dev/null 2>&1; ~/.local/bin/vevor-pnc serve --no-open --port $HB_PORT --allow-host xps-1.tail9babd7.ts.net"
+ready_port = 3170
