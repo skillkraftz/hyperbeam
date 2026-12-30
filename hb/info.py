@@ -680,6 +680,8 @@ def cmd_start(a):
         sys.exit(f"hyperbeam start: {e}")
     if problems:
         sys.exit(f"hyperbeam start: {a.name}: " + "; ".join(problems)[:300])
+    for n in share_port_notes(man):
+        print(f"hyperbeam start: {a.name}: warning: {n}", file=sys.stderr)
     print(f"{a.name}: session and services running")
     return 0
 
@@ -691,6 +693,8 @@ def cmd_restart(a):
     problems = stop_services(a.name, man) + ensure_services(a.name, man)
     if problems:
         sys.exit(f"hyperbeam restart: {a.name}: " + "; ".join(problems)[:300])
+    for n in share_port_notes(man):
+        print(f"hyperbeam restart: {a.name}: warning: {n}", file=sys.stderr)
     print(f"{a.name}: services restarted")
     return 0
 
