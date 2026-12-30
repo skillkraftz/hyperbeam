@@ -192,6 +192,8 @@ def shift_record_save(rec):
 def shift_message(name, kind, why=""):
     s, e = shift_window(name)
     msg = SHIFT_PROMPTS[(name, kind)].format(w=f"until {e}", why=why or e)
+    if listen_chat() == "mycue":
+        msg = msg.replace("`dashbeam say", "`mycue say")
     if kind == "start":
         try:
             items, _ = parse_night(night_file().read_text())

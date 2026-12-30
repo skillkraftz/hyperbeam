@@ -212,7 +212,7 @@ def main():
     tr.add_argument("branch")
     tr.add_argument("--yes", action="store_true")
     tr.set_defaults(f=lambda a: do_update(a.branch, a.yes))
-    ls = sub.add_parser("listen", help="phone queue (dashbeam) and planbeam ticket comments -> the manager pane (a loop; --once, --dry-run, --install)")
+    ls = sub.add_parser("listen", help="phone queue (dashbeam, or mycue with manager_chat = \"mycue\") and planbeam ticket comments -> the manager pane (a loop; --once, --dry-run, --install)")
     ls.add_argument("--once", action="store_true")
     ls.add_argument("--dry-run", action="store_true", help="print what would be pasted, change nothing")
     ls.add_argument("--install", action="store_true", help="write and (re)start the systemd user service")

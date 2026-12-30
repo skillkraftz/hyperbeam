@@ -1,5 +1,5 @@
 # hyperbeam, part 'pace': `hyperbeam pace [--dry|--install]`, run by a user timer every 15 min. Reads rate-limits.json (the status line's rate_limits): tells the manager pane when the
-# week is 5+ points under its line (elapsed share of the week since the reset) and work Andy approved is open, and warns (manager pane + one dashbeam message a day) when it is 10+ over. No imports of its own.
+# week is 5+ points under its line (elapsed share of the week since the reset) and work Andy approved is open, and warns (manager pane + one dashbeam/mycue message a day) when it is 10+ over. No imports of its own.
 PACE_UNIT = "hyperbeam-pace"
 PACE_STALE = 2 * 3600          # rate-limits.json older than this: do nothing
 PACE_REPEAT = 6 * 3600         # no second spare nudge sooner than this
@@ -309,6 +309,10 @@ def pace_spare_wanted(five, week, st, now):
 
 
 def pace_say_default(text):
+    """One Talk message to Andy: `dashbeam say TEXT`, or mycue's /api/say with manager_chat "mycue"."""
+    if listen_chat() == "mycue":
+        mycue_api("/api/say", {"text": text})
+        return
     r = subprocess.run(["dashbeam", "say", text], capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise RuntimeError(f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}")
@@ -320,7 +324,7 @@ def pace_say_week(text, key, st, say):
         say(pace_plain(text))
         st["week_said"] = key
     except Exception as e:
-        listen_log(f"pace: dashbeam say failed (retried next run): {e}")
+        listen_log(f"pace: {listen_chat()} say failed (retried next run): {e}")
 
 
 def pace_plain(msg):

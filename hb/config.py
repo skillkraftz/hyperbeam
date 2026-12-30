@@ -97,9 +97,9 @@ USER_KEYS = [("C-a |  /  C-a -", "split right / below"), ("C-a h j k l", "select
 HINT = "M-arrows pane  M-z zoom  M-h menu  M-s sidebar  M-[ M-] stack  M-y copy"
 
 
-DEFAULTS = {"open_mode": "sidebar", "claude_model": "sonnet", "manager_model": "opus", "claude_effort": "medium", "claude_permissions": "skip", "menu_width": 45, "recent_days": 7, "context_warn": 100000, "context_wrap": 110000, "worker_compact": 100000, "listen_projects": ["Life", "Plans"], "listen_target": "manager", "shift_afternoon": "12:30-17:30", "shift_night": "02:00-06:00", "shift_stop_usage": 95}
+DEFAULTS = {"open_mode": "sidebar", "claude_model": "sonnet", "manager_model": "opus", "claude_effort": "medium", "claude_permissions": "skip", "menu_width": 45, "recent_days": 7, "context_warn": 100000, "context_wrap": 110000, "worker_compact": 100000, "listen_projects": ["Life", "Plans"], "listen_target": "manager", "shift_afternoon": "12:30-17:30", "shift_night": "02:00-06:00", "shift_stop_usage": 95, "manager_chat": "dashbeam"}
 CHOICES = {"open_mode": ["sidebar", "switch", "window"], "claude_model": ["sonnet", "opusplan", "opus", "haiku", "fable"], "manager_model": ["opus", "fable", "sonnet", "opusplan", "haiku"],
-           "claude_effort": ["low", "medium", "high", "xhigh", "max"], "claude_permissions": ["skip", "ask"], "menu_width": [35, 40, 45, 50, 55, 60], "recent_days": [1, 3, 7, 14, 30]}
+           "claude_effort": ["low", "medium", "high", "xhigh", "max"], "claude_permissions": ["skip", "ask"], "menu_width": [35, 40, 45, 50, 55, 60], "recent_days": [1, 3, 7, 14, 30], "manager_chat": ["dashbeam", "mycue"]}
 CONFIG_NOTES = {"open_mode": '"sidebar" (desktop): one kitty window, menu on the left, tmux on the right that switches sessions. "switch": Open switches this terminal. "window": a new kitty window per project. Over SSH it is always switch.',
                 "claude_model": "model for every Claude hyperbeam starts (claude --model): sonnet (the default: planning happens in the manager conversation), opusplan (Opus plans in plan mode, Sonnet does the work; injected prompts then start in plan mode), opus, haiku, fable",
                 "manager_model": "model for the manager (the first row: a conversation with Claude about all your projects, never in plan mode, never writes code in a project)",
@@ -107,6 +107,7 @@ CONFIG_NOTES = {"open_mode": '"sidebar" (desktop): one kitty window, menu on the
                 "claude_permissions": '"skip": every Claude hyperbeam starts runs without permission prompts (claude --dangerously-skip-permissions; the guard hook still blocks the dangerous commands). "ask": Claude asks as usual.',
                 "menu_width": "columns of the menu sidebar (takes effect when the sidebar window is opened again)",
 
+                "manager_chat": '"dashbeam" (the default) or "mycue": where `hyperbeam listen` reads Andy\'s messages and posts the manager\'s answers, and which commands the pasted texts name. Restart the listener after a change (`hyperbeam listen --install`).',
                 "recent_days": "a project opened within this many days is 'recent' (bold white in the menu)"}
 
 
@@ -116,7 +117,7 @@ def cfg_get(key):
         v = load_cfg().get(key, DEFAULTS[key])
     except Exception:
         v = DEFAULTS[key]
-    return v if type(v) is type(DEFAULTS[key]) and (key not in ("claude_model", "manager_model", "claude_effort", "claude_permissions", "open_mode") or v in CHOICES[key]) else DEFAULTS[key]
+    return v if type(v) is type(DEFAULTS[key]) and (key not in ("claude_model", "manager_model", "claude_effort", "claude_permissions", "open_mode", "manager_chat") or v in CHOICES[key]) else DEFAULTS[key]
 
 
 def set_config(key, value):
