@@ -10,3 +10,55 @@ cmd = "uv run mycue run --http-port $HB_PORT"     # binds 127.0.0.1; the phone l
 test = "uv run pytest -q"
 version = "uv run mycue version"
 help = "uv run mycue help"
+
+# `hyperbeam shots mycue --demo`: every screen on made-up data (`uv run mycue demo`, temp db). Phone page, hash routes.
+[shots]
+live_url = "http://127.0.0.1:3105"
+demo = "uv run mycue demo --port $PORT"
+demo_timeout = 90
+phone_widths = [390]
+load_wait = 1000
+step_wait = 500
+end_wait = 300
+
+[[shots.pages]]
+name = "home"
+path = "/#home"
+
+[[shots.pages]]
+name = "things"
+path = "/#inventory"
+
+[[shots.pages]]
+name = "thing-detail"
+path = "/#thing/1"
+
+[[shots.pages]]
+name = "add"
+path = "/#add"
+
+[[shots.pages]]
+name = "add-filled"
+path = "/#add"
+actions = ["js:(()=>{const f=document.getElementById('addform');f.elements.name.value='Olive oil';})()", "click:#add-kind [data-v=food]", "wait:300"]
+
+[[shots.pages]]
+name = "recipes"
+path = "/#recipes"
+
+[[shots.pages]]
+name = "recipe"
+path = "/#recipes"
+actions = ["click:#s-recipes a[href^='#recipe/']", "wait:500"]
+
+[[shots.pages]]
+name = "jars"
+path = "/#jars"
+
+[[shots.pages]]
+name = "tray"
+path = "/#tray"
+
+[[shots.pages]]
+name = "soon"
+path = "/#soon"
