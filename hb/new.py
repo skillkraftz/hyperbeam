@@ -11,13 +11,65 @@ def free_port():
     return port
 
 
+def tailscale_serve_ports():
+    """{https port: [backend urls]} from `tailscale serve status` (text). {} when tailscale is missing or fails."""
+    try:
+        r = subprocess.run(["tailscale", "serve", "status"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return parse_serve_status(r.stdout) if r.returncode == 0 else {}
+
+
+def parse_serve_status(text):
+    out, port = {}, None
+    for line in text.splitlines():
+        m = re.match(r"https://[^\s/:]+(?::(\d+))?(?:\s|$)", line)
+        if m:
+            port = int(m.group(1) or 443)
+            out.setdefault(port, [])
+        elif port and (m := re.search(r"\bproxy\s+(\S+)", line)):
+            out[port].append(m.group(1))
+    return out
+
+
+def listening_ports():
+    """TCP ports something listens on (`ss -ltn`, any address). Empty set when ss is missing."""
+    try:
+        r = subprocess.run(["ss", "-ltnH"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return parse_ss(r.stdout)
+
+
+def parse_ss(text):
+    out = set()
+    for line in text.splitlines():
+        cols = line.split()
+        if len(cols) >= 4 and (m := re.search(r":(\d+)$", cols[3])):
+            out.add(int(m.group(1)))
+    return out
+
+
 def free_share_port():
-    """The next tailnet HTTPS port from 8444 up that no manifest has as share_port."""
+    """The next tailnet HTTPS port from 8444 up that no manifest has as share_port, that `tailscale serve` does not serve and nothing listens on."""
     used = {m.get("share_port") for m in load_manifests().values() if m.get("share_port")}
+    used |= set(tailscale_serve_ports()) | listening_ports()
     port = 8444
     while port in used:
         port += 1
     return port
+
+
+def share_port_notes(man):
+    """One-line warnings when the manifest's share_port is served by `tailscale serve` for another backend than this project's port."""
+    share, port = (man or {}).get("share_port"), (man or {}).get("port")
+    backends = tailscale_serve_ports().get(share) if share else None
+    if not backends:
+        return []
+    ports = {int(m.group(1)) for b in backends if (m := re.search(r":(\d+)(?:/|$)", b))}
+    if port in ports:
+        return []
+    return [f"share_port {share} is served by `tailscale serve` for {', '.join(backends)}, not this project's port {port}: the phone link opens another app (pick a free share_port; `hyperbeam new` now skips used ones)"]
 
 
 PYWEB_ARGS = '    r = sub.add_parser("run", help="serve the page on 127.0.0.1 (hyperbeam starts this as the service)")\n    r.add_argument("--http-port", type=int, default=PORT)\n'
