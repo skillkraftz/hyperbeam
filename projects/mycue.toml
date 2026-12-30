@@ -1,6 +1,6 @@
 path = "~/projects/mycue"
 port = 3105
-share_port = 8444     # tailnet HTTPS port of the phone page; dashbeam adds the tailscale serve share on first tap
+share_port = 8470    # tailnet HTTPS port of the phone page; dashbeam adds the tailscale serve share on first tap
 
 [[service]]
 name = "dev"
