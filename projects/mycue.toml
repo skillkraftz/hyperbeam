@@ -62,3 +62,24 @@ path = "/#tray"
 [[shots.pages]]
 name = "soon"
 path = "/#soon"
+
+[[shots.pages]]
+name = "talk"
+path = "/#talk"
+
+[[shots.pages]]
+name = "today"
+path = "/#today"
+
+[[shots.pages]]
+name = "week"
+path = "/#week"
+
+[[shots.pages]]
+name = "ticket"
+path = "/#today"
+actions = ["click:#s-today a[href^='#ticket/']", "wait:500"]
+
+[[shots.pages]]
+name = "settings"
+path = "/#settings"
