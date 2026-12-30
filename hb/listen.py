@@ -1,6 +1,8 @@
 # hyperbeam, part 'listen': `hyperbeam listen`, the phone's queue (~/manager/queue.jsonl; memos.md until it exists) and comments on planbeam (Vikunja) tickets are pasted into the manager's
 # main pane (`listen_target`; "second" = a second Claude pane), when its Claude is idle with an empty input box (decision 2026-12-04-listener); the final message of the
-# turn such a paste started is posted back to where Andy wrote (`_listen-reply`, run by the Stop hook; decision 2026-12-22-listener-answers-reach-the-phone). Runs in the namespace of the `hyperbeam` script: no imports of its own.
+# turn such a paste started is posted back to where Andy wrote (`_listen-reply`, run by the Stop hook; decision 2026-12-22-listener-answers-reach-the-phone).
+# `manager_chat = "mycue"` (decision 2026-12-30-listener-mycue): mycue's inbox (HTTP API) replaces queue.jsonl and planbeam comments, answers go through mycue's /api/say.
+# Runs in the namespace of the `hyperbeam` script: no imports of its own.
 LISTEN_POLL = 30         # planbeam comments, usage, idle stop and the rest
 LISTEN_TICK = 1          # seconds between looks at queue.jsonl's size and mtime
 LISTEN_RETRY = 2         # seconds between looks at a busy manager pane while a queue item waits
@@ -9,6 +11,34 @@ LISTEN_WEB = "https://xps-1.tail9babd7.ts.net:10000"
 LISTEN_UNIT = "hyperbeam-listen.service"
 LISTEN_MANAGER_USER = "claude"     # the planbeam account the manager's token posts as: its comments (comment author field) are never items
 LISTEN_SKIP =("manager:", "andy (dashbeam):", "andy (voice):")     # the manager's own comments, and the ones dashbeam already put in the queue
+MYCUE_URL = "http://127.0.0.1:3105"     # mycue's API (projects/mycue.toml port); HB_MYCUE_URL overrides it (tests)
+MYCUE_TICK = 3                          # seconds between looks at mycue's inbox between two polls
+
+
+def listen_chat():
+    """`manager_chat` in config.toml: "dashbeam" (the default) or "mycue"."""
+    return cfg_get("manager_chat")
+
+
+def mycue_api(path, body=None):
+    """GET (body None) or POST JSON to mycue's API -> the decoded answer."""
+    url = (os.environ.get("HB_MYCUE_URL") or MYCUE_URL).rstrip("/") + path
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return json.loads(r.read())
+
+
+def listen_ts(at):
+    """An item's `at` (ISO local time, or seconds) -> seconds; 0 if unreadable."""
+    try:
+        return float(at)
+    except (TypeError, ValueError):
+        pass
+    try:
+        return datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
 
 
 def listen_state_file():
@@ -21,7 +51,7 @@ def listen_load():
     except Exception:
         d = {}
     return {"memos": list(d.get("memos", [])), "comments": list(d.get("comments", [])), "queue": list(d.get("queue", [])), "seeded": bool(d.get("seeded")), "delivered_at": d.get("delivered_at") or 0, **({"waiting_logged": True} if d.get("waiting_logged") else {}),
-            **{k: d[k] for k in ("wrapped", "compact", "compact_day") if d.get(k)}}
+            **{k: d[k] for k in ("wrapped", "compact", "compact_day", "mycue", "chat") if d.get(k)}}
 
 
 def listen_save(d):
@@ -117,13 +147,55 @@ def planbeam_comments(get=vikunja_get):
     return out
 
 
+def listen_switched(state, chat, items):
+    """On the first look after `manager_chat` changed (state["chat"], missing = dashbeam): the items of the source now read that are not newer than the last delivery
+    were (most likely) delivered through the other source (mycue's bridge copies Andy's messages into dashbeam's queue): -> their ids, to mark seen, not send."""
+    if state.get("chat", "dashbeam") == chat:
+        return []
+    return [str(i["id"]) for i in items if listen_ts(i.get("at")) <= state.get("delivered_at", 0)]
+
+
+def mycue_collect(state):
+    """mycue's inbox items not handled yet and not delivered -> (items, errors). After a switch from dashbeam, older items are marked seen (listen_switched)."""
+    try:
+        items = [i for i in mycue_api("/api/inbox?new=1") if i.get("status", "new") == "new"]
+    except Exception as e:
+        return [], [f"mycue: {e}"]
+    seen = listen_switched(state, "mycue", items)
+    state["mycue"] = list(state.get("mycue", [])) + [i for i in seen if i not in state.get("mycue", [])]
+    state["chat"] = "mycue"
+    return [i for i in items if str(i["id"]) not in state["mycue"]], []
+
+
+def mycue_line(q):
+    """One mycue inbox item as a message line: `[q-1] comment on mycue task 12: text`, `[q-2] reply to t-1: text`, `[q-3] voice memo: text`, photos listed."""
+    src, ref = str(q.get("source", "")), str(q.get("ref") or "")
+    kind, _, num = ref.partition(":")
+    if kind == "task":
+        head = f"comment on mycue task {num}"
+    elif kind == "talk":
+        head = f"reply to {num}"
+    elif src == "voice":
+        head = "voice memo"
+    else:
+        head = src or "memo"
+    text = listen_clip(str(q.get("text", "")), f"`mycue queue list --new` under id {q['id']}")
+    if q.get("files"):
+        text += "\nfiles: " + ", ".join(map(str, q["files"]))
+    return f"[{q['id']}] {head}: " + text.replace("\n", "\n  ")
+
+
 def listen_collect(memos_file, comments_fn, state, queue_file=None):
     """-> (new memos [(hash, text)], new comments [dict], errors [str], new queue items [dict]). The queue file (queue_file, if it exists) replaces memos.md.
     comments_fn None: planbeam is not asked. The first time the planbeam side runs, the comments that exist are marked delivered, not sent."""
     errs, memos, comments, queue = [], [], [], []
     try:
         if queue_file and Path(queue_file).exists():
-            queue = [q for q in parse_queue(Path(queue_file).read_text()) if str(q["id"]) not in state["queue"]]
+            queue = parse_queue(Path(queue_file).read_text())
+            if state.get("chat"):                    # back from mycue: what it delivered is not sent again
+                state["queue"] += [i for i in listen_switched(state, "dashbeam", queue) if i not in state["queue"]]
+                state.pop("chat")
+            queue = [q for q in queue if str(q["id"]) not in state["queue"]]
         else:
             memos = [m for m in parse_memos(Path(memos_file).read_text()) if m[0] not in state["memos"]]
     except FileNotFoundError:
@@ -150,7 +222,11 @@ def listen_clip(s, where):
     return s[:LISTEN_ITEM_MAX] + f"\n[cut here: {len(s) - LISTEN_ITEM_MAX} more characters are missing; the full text is in {where}]"
 
 
-def listen_message(memos, comments, queue=()):
+def listen_message(memos, comments, queue=(), chat="dashbeam"):
+    if chat == "mycue":
+        out = [f"[listener] {len(queue)} inbox item{'s' * (len(queue) != 1)} (mycue)", "", *map(mycue_line, queue)]
+        return "\n".join(out) + ("\n\nHandle these per the manager role (Listener section): mark each item handled with `mycue queue done ID --note TEXT`; "
+                                 "answer one with `mycue say --to ID`.")
     n = [f"{len(queue)} queue item{'s' * (len(queue) != 1)}" if queue else "", f"{len(memos)} memo{'s' * (len(memos) != 1)}" if memos else "", f"{len(comments)} ticket comment{'s' * (len(comments) != 1)}" if comments else ""]
     out = ["[listener] " + ", ".join(x for x in n if x), ""]
     for q in queue:
@@ -199,14 +275,19 @@ def paste_to(pane, text):
     tmux("send-keys", "-t", pane, "Enter")
 
 
-def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print, queue_file=None):
-    """One check. -> True if something was delivered (or printed). New items count as delivered only after the paste."""
+def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, say=print, queue_file=None, chat=None):
+    """One check. -> True if something was delivered (or printed). New items count as delivered only after the paste.
+    chat (default: the manager_chat setting) "mycue": the items come from mycue's inbox; memos.md, queue.jsonl and planbeam are not read."""
+    chat = chat or listen_chat()
     memos_file = memos_file or Path.home() / "manager" / "memos.md"
     queue_file = queue_file or Path.home() / "manager" / "queue.jsonl"
     state = listen_load()
     if dry_run:
         state["seeded"] = True       # show every undelivered item, existing comments included; nothing is saved
-    memos, comments, errs, queue = listen_collect(memos_file, comments_fn, state, queue_file)
+    if chat == "mycue":
+        (queue, errs), memos, comments = mycue_collect(state), [], []
+    else:
+        memos, comments, errs, queue = listen_collect(memos_file, comments_fn, state, queue_file)
     for e in errs:
         listen_log(e)
         say(f"listen: {e}")
@@ -214,7 +295,7 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
         listen_save(state)           # keeps the first-run seeding
     if not memos and not comments and not queue:
         return False
-    msg = listen_message(memos, comments, queue)
+    msg = listen_message(memos, comments, queue, chat)
     if dry_run:
         say(msg)
         return True
@@ -226,7 +307,7 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
             listen_log(f"{len(queue)} queue items, {len(memos)} memos, {len(comments)} comments waiting: the manager pane is " + ("busy or has typing in it" if pane else "not there"))
         return False                 # no manager pane, or busy / typing: next poll
     state.pop("waiting_logged", None)
-    turn = listen_turn_save(memos, comments, queue)          # before the paste: a fast turn's Stop hook looks for it
+    turn = listen_turn_save(memos, comments, queue, chat)          # before the paste: a fast turn's Stop hook looks for it
     try:
         paste_to(pane, msg)
     except Exception:
@@ -234,7 +315,7 @@ def listen_once(dry_run=False, memos_file=None, comments_fn=planbeam_comments, s
         raise
     state["memos"] += [h for h, _ in memos]
     state["comments"] += [c["id"] for c in comments]
-    state["queue"] += [str(q["id"]) for q in queue]
+    state["mycue" if chat == "mycue" else "queue"] = state.get("mycue" if chat == "mycue" else "queue", []) + [str(q["id"]) for q in queue]
     state["delivered_at"] = time.time()          # manager-state.json: busy because of Andy, not a shift
     listen_save(state)
     listen_log(f"delivered {len(queue)} queue items, {len(memos)} memos, {len(comments)} comments to {pane}")
@@ -246,12 +327,12 @@ def listen_turns_dir():
     return DATA_DIR / "listen-turns"
 
 
-def listen_turn_save(memos, comments, queue):
+def listen_turn_save(memos, comments, queue, chat="dashbeam"):
     """Record a paste: {at, marks (texts the paste contains, to recognise the turn's prompt), talk: [queue ids, None for a memos.md line], tasks: [N]}. -> the file.
-    Files older than two days go."""
+    chat "mycue": every item is a talk id (an answer to a ticket comment shows on the ticket too) and the record says "chat": "mycue". Files older than two days go."""
     talk, tasks = [None] * len(memos), [int(c["task"]) for c in comments]
     for q in queue:
-        m = re.fullmatch(r"task:(\d+)", str(q.get("ref") or ""))
+        m = re.fullmatch(r"task:(\d+)", str(q.get("ref") or "")) if chat != "mycue" else None
         if m:
             tasks.append(int(m.group(1)))
         else:
@@ -263,7 +344,7 @@ def listen_turn_save(memos, comments, queue):
         if now - f.stat().st_mtime > 2 * 86400:
             f.unlink(missing_ok=True)
     f = d / f"{time.time_ns()}.json"
-    f.write_text(json.dumps({"at": now, "marks": [f"[{q['id']}]" for q in queue] + [f"/tasks/{c['task']})" for c in comments], "talk": talk, "tasks": sorted(set(tasks))}))
+    f.write_text(json.dumps({"at": now, "marks": [f"[{q['id']}]" for q in queue] + [f"/tasks/{c['task']})" for c in comments], "talk": talk, "tasks": sorted(set(tasks)), **({"chat": chat} if chat == "mycue" else {})}))
     return f
 
 
@@ -330,6 +411,16 @@ def answered_in_talk(since):
     return out
 
 
+def mycue_answered(since):
+    """The ids the manager answered in mycue since then (reply_to of its messages in the Talk thread)."""
+    try:
+        msgs = mycue_api("/api/talk").get("messages", [])
+    except Exception as e:
+        listen_log(f"reply: mycue's Talk not read ({e}); posting anyway")
+        return set()
+    return {str(m["reply_to"]) for m in msgs if m.get("who") == "manager" and m.get("reply_to") and float(m.get("ts") or 0) >= int(since)}
+
+
 def answered_on_task(task, since, get=vikunja_get):
     """Did the manager's account comment on the ticket since then? (dashbeam posts Andy's own comments too, with an `Andy (...)` prefix: those are not answers.)"""
     cfg = tomllib.loads(Path(os.environ.get("PLANBEAM_CONFIG") or Path.home() / ".config/planbeam/config.toml").read_text())
@@ -345,6 +436,10 @@ def answered_on_task(task, since, get=vikunja_get):
 
 
 def listen_post(cmd, text):
+    """Run cmd with text on stdin. `mycue say [--to ID] -` goes to mycue's /api/say instead (the same thing; `mycue` need not be on PATH)."""
+    if cmd[:2] == ["mycue", "say"]:
+        mycue_api("/api/say", {"text": text, **({"to": cmd[cmd.index("--to") + 1]} if "--to" in cmd else {})})
+        return
     r = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=60)
     if r.returncode:
         raise RuntimeError(f"exit {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}")
@@ -363,8 +458,9 @@ def listen_reply(hook, post=listen_post, get=vikunja_get):
         msg = last_assistant_message(tp).strip()
     if not msg:
         return []
-    done, answered = [], answered_in_talk(rec["at"])
-    jobs = [(f"talk {i or '(memo)'}", ["dashbeam", "say", *(["--to", i] if i else []), "-"], msg) for i in [i for i in rec["talk"] if i not in answered][-1:]]
+    mycue = rec.get("chat") == "mycue"
+    done, answered = [], (mycue_answered if mycue else answered_in_talk)(rec["at"])
+    jobs = [(f"talk {i or '(memo)'}", ["mycue" if mycue else "dashbeam", "say", *(["--to", i] if i else []), "-"], msg) for i in [i for i in rec["talk"] if i not in answered][-1:]]
     for n in rec["tasks"]:
         try:
             if answered_on_task(n, rec["at"], get):
@@ -496,15 +592,26 @@ def listen_queue_file():
 
 def listen_fast(st, now=None, queue_file=None):
     """Between two polls: has queue.jsonl changed (one stat)? A new item is pasted at once if the manager is ready, else tried again every LISTEN_RETRY s with only a look at the pane.
-    `st` is the loop's memory {sig, waiting, retry}. -> True if something was delivered."""
+    With manager_chat "mycue": mycue's new inbox ids, looked at every MYCUE_TICK s. `st` is the loop's memory {sig, waiting, retry, look}. -> True if something was delivered."""
     now = time.monotonic() if now is None else now
     f = queue_file or listen_queue_file()
-    waiting = lambda: bool(listen_collect(os.devnull, None, listen_load(), f)[3])
-    try:
-        s = f.stat()
-        sig = (s.st_mtime_ns, s.st_size)
-    except OSError:
-        return False
+    if listen_chat() == "mycue":
+        waiting = lambda: bool(mycue_collect(listen_load())[0])
+        if now < st.get("look", 0) and "sig" in st:
+            sig = st["sig"]
+        else:
+            st["look"] = now + MYCUE_TICK
+            items, errs = mycue_collect(listen_load())
+            if errs:
+                return False
+            sig = tuple(str(i["id"]) for i in items)
+    else:
+        waiting = lambda: bool(listen_collect(os.devnull, None, listen_load(), f)[3])
+        try:
+            s = f.stat()
+            sig = (s.st_mtime_ns, s.st_size)
+        except OSError:
+            return False
     if sig != st.get("sig"):
         st.update(sig=sig, waiting=waiting(), retry=0)
     if not st["waiting"] or now < st["retry"]:
@@ -519,7 +626,8 @@ def listen_fast(st, now=None, queue_file=None):
 
 
 def cmd_listen(a):
-    """hyperbeam listen [--once] [--dry-run] [--install]: paste what is new in the queue (looked at every second) and on planbeam (every 30 s) into the manager's pane."""
+    """hyperbeam listen [--once] [--dry-run] [--install]: paste what is new in the queue (looked at every second) and on planbeam (every 30 s) into the manager's pane;
+    with manager_chat "mycue", what is new in mycue's inbox (looked at every MYCUE_TICK s)."""
     if a.install:
         return listen_install()
     if a.dry_run:
