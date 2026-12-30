@@ -1,5 +1,5 @@
 # hyperbeam, part 'shift': the manager's own shifts (afternoon, night; decision 2026-12-04-manager-shifts): the night list (~/manager/night.md + planbeam tickets labelled
-# `night`), `hyperbeam shift|night start|stop|status`, the systemd user timers, and manager-state.json for dashbeam. Pastes with listen's code. No imports of its own.
+# `night`; mycue's with manager_chat "mycue"), `hyperbeam shift|night start|stop|status`, the systemd user timers, and manager-state.json (read by dashbeam; mycue does not read it). Pastes with listen's code. No imports of its own.
 SHIFTS = ("afternoon", "night")
 SHIFT_RETRY = 30            # seconds between paste tries while the manager is busy
 SHIFT_WAIT = 15 * 60        # how long a start/stop paste waits for an idle manager
@@ -103,7 +103,13 @@ def vikunja_send(cfg, method, path, body):
 
 
 def night_tickets(get=vikunja_get, send=vikunja_send):
-    """Open planbeam tasks labelled `night` in the listen_projects (Life, Plans) -> [{id, title, project}]. Creates the label if it is missing."""
+    """Open planbeam tasks labelled `night` in the listen_projects (Life, Plans) -> [{id, title, project}]. Creates the label if it is missing.
+    With manager_chat "mycue": the same from mycue's GET /api/tasks?label=night (open tickets only)."""
+    if listen_chat() == "mycue":
+        wanted = [str(x).lower() for x in cfg_get("listen_projects")]
+        return [{"id": t["id"], "title": t.get("title", ""), "project": t.get("project") or ""}
+                for t in mycue_api("/api/tasks?label=" + NIGHT_LABEL) if str(t.get("project", "")).lower() in wanted and NIGHT_LABEL in t.get("labels", [])
+                and t.get("bucket") != "Done"]
     cfg = tomllib.loads(Path(os.environ.get("PLANBEAM_CONFIG") or Path.home() / ".config/planbeam/config.toml").read_text())
     if not any(str(l.get("title", "")).lower() == NIGHT_LABEL for l in get(cfg, "/labels", {"per_page": 200}) or []):
         send(cfg, "PUT", "/labels", {"title": NIGHT_LABEL, "description": "for the manager's night shift"})
@@ -202,9 +208,10 @@ def shift_message(name, kind, why=""):
         try:
             tickets = night_tickets()
         except Exception as ex:
-            tickets, msg = [], msg + f"\n(planbeam not read: {ex})"
+            tickets, msg = [], msg + f"\n({'mycue' if listen_chat() == 'mycue' else 'planbeam'} not read: {ex})"
         msg += f"\nNight list: {len(items)} open in ~/manager/night.md" + "".join(f"\n  {i + 1}. {t}" for i, t in enumerate(items))
-        msg += f"\nTickets labelled night: {len(tickets)}" + "".join(f"\n  #{t['id']} {t['title']} ({t['project']}, {LISTEN_WEB}/tasks/{t['id']})" for t in tickets)
+        where = (lambda t: f"{t['project']}, `mycue task show {t['id']}`") if listen_chat() == "mycue" else (lambda t: f"{t['project']}, {LISTEN_WEB}/tasks/{t['id']}")
+        msg += f"\nTickets labelled night: {len(tickets)}" + "".join(f"\n  #{t['id']} {t['title']} ({where(t)})" for t in tickets)
         msg += "\nMark night.md items done with `hyperbeam night done N RESULT`."
     full = tmp_warning()
     if full:

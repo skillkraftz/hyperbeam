@@ -221,6 +221,50 @@ class Shift(unittest.TestCase):
             self.patches[1].start()
         self.assertEqual(sent, [("PUT", "/labels", "night")])
 
+    def test_night_tickets_mycue(self):
+        import http.server, threading, json as _j
+        seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                body = _j.dumps([{"id": 7, "title": "a", "project": "Life", "labels": ["night"], "bucket": "Inbox"},
+                                 {"id": 8, "title": "b", "project": "Other", "labels": ["night"], "bucket": "Inbox"},
+                                 {"id": 9, "title": "c", "project": "Plans", "labels": ["night"], "bucket": "Done"}]).encode()
+                self.send_response(200); self.end_headers(); self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.patches[1].stop()
+        try:
+            with mock.patch.dict(os.environ, {"HB_MYCUE_URL": f"http://127.0.0.1:{srv.server_port}", "PLANBEAM_CONFIG": "/nonexistent"}), \
+                    mock.patch.object(hb, "listen_chat", return_value="mycue"):
+                self.assertEqual(hb.night_tickets(), [{"id": 7, "title": "a", "project": "Life"}])
+                self.assertEqual(seen, ["/api/tasks?label=night"])
+                with mock.patch.object(hb, "night_file", return_value=Path("/nonexistent")):
+                    msg = hb.shift_message("night", "start")
+                self.assertIn("Tickets labelled night: 1", msg)
+                self.assertIn("mycue task show 7", msg)
+                self.assertNotIn("planbeam", msg)
+        finally:
+            srv.shutdown()
+            self.patches[1].start()
+
+    def test_night_tickets_dashbeam_untouched(self):
+        (self.d / "pb.toml").write_text('url = "http://x"\ntoken = "t"\n')
+        calls = []
+        self.patches[1].stop()
+        try:
+            with mock.patch.dict(os.environ, {"PLANBEAM_CONFIG": str(self.d / "pb.toml"), "HB_MYCUE_URL": "http://127.0.0.1:1"}), \
+                    mock.patch.object(hb, "listen_chat", return_value="dashbeam"), mock.patch.object(hb, "mycue_api", side_effect=AssertionError("mycue")):
+                get = lambda cfg, path, params=None: calls.append(path) or {"/labels": [{"title": "night"}], "/projects": []}[path]
+                self.assertEqual(hb.night_tickets(get, None), [])
+        finally:
+            self.patches[1].start()
+        self.assertEqual(calls, ["/labels", "/projects"])
+
     def test_role_sections(self):
         role = (HERE / "manager" / "CLAUDE.md").read_text()
         for s in ("## Afternoon shift", "## Night shift", "## The night list", "Tonight's list", "Never at night"):
