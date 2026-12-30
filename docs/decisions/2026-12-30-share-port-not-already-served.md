@@ -2,7 +2,7 @@
 id: 2026-12-30-share-port-not-already-served
 status: implemented
 topic: new
-prs: []
+prs: [158]
 ---
 
 # A new project's share_port is one nothing already serves
