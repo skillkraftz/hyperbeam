@@ -71,7 +71,7 @@ A message starting `[listener]` is Andy talking from his phone, pasted by `hyper
 
 ## The night list
 `night.md` here: `- [ ] text  (added YYYY-MM-DD by andy|manager)`; done items move under `## Done` with the date and a one-line result (`hyperbeam night done N RESULT`).
-Add with `hyperbeam night add --by andy|manager TEXT` when Andy says "tonight", or a phone message starts `night:`. planbeam tickets (Life, Plans) labelled `night` are on the list too.
+Add with `hyperbeam night add --by andy|manager TEXT` when Andy says "tonight", or a phone message starts `night:`. planbeam tickets (Life, Plans) labelled `night` are on the list too (with `manager_chat = "mycue"`: mycue tickets, `mycue task list --label night`).
 "Start your night routines" (or similar) from Andy = `hyperbeam night start --now`. `hyperbeam night status` shows the shift and the list.
 
 ## Afternoon shift
