@@ -1,0 +1,12 @@
+path = "~/projects/mycue"
+port = 3105
+share_port = 8444     # tailnet HTTPS port of the phone page; dashbeam adds the tailscale serve share on first tap
+
+[[service]]
+name = "dev"
+cmd = "uv run mycue run --http-port $HB_PORT"     # binds 127.0.0.1; the phone link is share_port, shared by dashbeam
+
+[commands]
+test = "uv run pytest -q"
+version = "uv run mycue version"
+help = "uv run mycue help"
