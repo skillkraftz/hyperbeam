@@ -2,7 +2,7 @@
 id: 2026-12-30-mycue-shots-new-screens
 status: implemented
 topic: shots
-prs: []
+prs: [165]
 ---
 
 # mycue shots: the new screens, and WebGL pictures
