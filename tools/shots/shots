@@ -9,7 +9,7 @@
 
 Pictures are viewport-sized (phone 390x844, 360x800, desktop 1280x800); --full takes the whole page. Actions run in the order listed (the same ones as dashbeam's tools/surfaces.py).
 
-JSON: {"project", "base" (the url, or "demo" to start the command), "pages": [{"name", "path", "actions": ["click:SEL", "wait:MS", "js:CODE", "scroll:PX", "mock:file|voice|voicedown", "fakemic", "offline:N", "upload:SEL"]}],
+JSON: {"project", "base" (the url, or "demo" to start the command), "pages": [{"name", "path", "actions": ["click:SEL", "wait:MS", "js:CODE", "scroll:PX", "mock:file|voice|voicedown", "fakemic", "offline:N", "upload:SEL", "waitfor:SEL"]}],
        "phone_widths": [390, 360], "demo": "command with $PORT", "demo_timeout": 60, "readme_images": {"docs/img/x.png": "page name"}, "readme_dir": "."}
 Output in DIR: <page>-<size>.png (size: phone-390, phone-360, desktop), checks.json, checks.md, sheet-phone-390.png, sheet-phone-360.png, sheet-desktop.png (more sheets as -2, -3 when needed), screenshots.zip, readme-compare.png.
 """
@@ -229,7 +229,7 @@ MOCKS = {"file": ("**/api/file/*", 200, {"error": "laptop did not answer", "plai
 FAKE_MIC = """() => { navigator.mediaDevices.getUserMedia = async () => ({getTracks: () => []});
   window.MediaRecorder = class { constructor() { this.mimeType = 'audio/webm'; } static isTypeSupported() { return true; } start() {}
     stop() { this.ondataavailable && this.ondataavailable({data: new Blob(['abc'])}); setTimeout(() => this.onstop && this.onstop(), 0); } }; }"""
-ACTIONS = ("click", "wait", "js", "scroll", "mock", "fakemic", "offline", "upload")
+ACTIONS = ("click", "wait", "js", "scroll", "mock", "fakemic", "offline", "upload", "waitfor")
 UPLOADS = {"n": 0}
 
 
@@ -264,6 +264,8 @@ def run_action(page, act, step=300):
         page.click(arg, timeout=5000)
     elif kind == "wait":
         page.wait_for_timeout(int(arg))
+    elif kind == "waitfor":       # an element is there (a 3D canvas): up to 20 s, then the page fails with the usual action-failed finding
+        page.wait_for_selector(arg, state="visible", timeout=20000)
     elif kind == "js":
         page.evaluate(arg)
         step = 300
@@ -291,13 +293,16 @@ def run_action(page, act, step=300):
     settle(page, step)
 
 
+GL = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]   # WebGL in the lab has no GPU: software rendering (a 3D page is drawn, not faked)
+
+
 def launch(pw):
     try:
-        return pw.chromium.launch()
+        return pw.chromium.launch(args=GL)
     except Exception:       # the Chromium this Playwright wants is not in the lab's cache: labbrowsers installs it (or the newest build stands in), then once more
         import playwright, subprocess
         subprocess.run([os.path.join(os.environ.get("HB_TOOLS", os.path.dirname(os.path.abspath(__file__)) + "/.."), "labbrowsers/labbrowsers"), os.path.dirname(playwright.__file__)])
-        return pw.chromium.launch()
+        return pw.chromium.launch(args=GL)
 
 
 # Waits for the page to be still instead of sleeping the whole time: web fonts loaded, CSS animations done, no DOM change for 400 ms; never longer than the cap (the manifest's wait).
