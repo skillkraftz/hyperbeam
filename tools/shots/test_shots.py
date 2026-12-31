@@ -162,6 +162,15 @@ class Actions(unittest.TestCase):
         self.assertTrue(differs("plain", "mocked"))
         self.assertTrue(differs("plain", "order"))
 
+    def test_waitfor_and_software_webgl(self):
+        """`waitfor:SEL` waits for an element; the browser has software WebGL, so a canvas page is drawn (blue), not blank."""
+        findings, sh = self.run_pages([{"name": "gl", "path": "/webgl.html", "actions": ["waitfor:#c"]},
+                                       {"name": "glwait", "path": "/webgl.html", "actions": ["waitfor:#nothere"]}])
+        self.assertEqual({f["page"] for f in findings if f["kind"] == "action-failed"}, {"glwait"})
+        from PIL import Image
+        im = Image.open(sh[("gl", "phone-390")]).convert("RGB")
+        self.assertEqual(im.getpixel((200, 150 * 3)), (0, 0, 255))
+
     def test_pictures_are_the_viewport_unless_full(self):
         from PIL import Image
         _, sh = self.run_pages([{"name": "p", "path": "/actions.html"}])

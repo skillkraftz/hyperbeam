@@ -109,3 +109,100 @@ actions = ["js:(()=>{const q=document.getElementById('q');q.value='jam';q.dispat
 name = "weigh-in"
 path = "/#today"
 actions = ["js:(()=>{const f=document.getElementById('r-form');if(f){f.hidden=false;f.scrollIntoView({block:'center'});}})()", "wait:300"]
+
+# --- the screens added since (places, sweep, wall view, 3D kitchen, FAQ chips, tickets at 390 px, composer, cutover card, routine). Ids in the demo
+# change, so a page finds its place/thing/ticket/tour by NAME through the API and then sets location.hash. The 3D pages need WebGL: the shots browser
+# draws it in software (swiftshader), and `waitfor:` waits until the canvas is there. Phone width is 390 only (phone_widths above).
+
+[[shots.pages]]
+name = "places"
+path = "/#places"
+
+[[shots.pages]]
+name = "place-kitchen"
+path = "/#home"
+actions = ["js:(async()=>{const p=(await(await fetch('/api/places')).json()).places.find(x=>x.name==='Kitchen');location.hash='#place/'+p.id;})()", "wait:600"]
+
+[[shots.pages]]
+name = "place-cabinet"
+path = "/#home"
+actions = ["js:(async()=>{const p=(await(await fetch('/api/places')).json()).places.find(x=>x.name==='Upper cabinet 2');location.hash='#place/'+p.id;})()", "wait:600"]
+
+[[shots.pages]]
+name = "sweep-pick"
+path = "/#sweep"
+
+[[shots.pages]]
+name = "sweep"
+path = "/#home"
+actions = ["js:(async()=>{const s=(await(await fetch('/api/sweeps')).json()).sweeps[0];location.hash='#sweep/'+s.id;})()", "wait:600"]
+
+[[shots.pages]]
+name = "match"
+path = "/#match"
+
+[[shots.pages]]
+name = "listing"
+path = "/#home"
+actions = ["js:(async()=>{const t=(await(await fetch('/api/things?kind=belonging&status=for-sale')).json()).find(x=>x.name==='Stand mixer');location.hash='#thing/'+t.id;})()", "wait:600", "js:document.getElementById('ls-price').scrollIntoView({block:'center'})"]
+
+[[shots.pages]]
+name = "wall"
+path = "/#home"
+actions = ["js:(async()=>{const p=(await(await fetch('/api/places')).json()).places.find(x=>x.name==='Kitchen');location.hash='#elevation/'+p.id+'/back';})()", "waitfor:#elev-box svg", "wait:400"]
+
+[[shots.pages]]
+name = "kitchen-3d"
+path = "/#home"
+actions = ["js:(async()=>{const p=(await(await fetch('/api/places')).json()).places.find(x=>x.name==='Kitchen');location.hash='#view3d/'+p.id;})()", "waitfor:#v3d-stage canvas", "wait:2500"]
+
+[[shots.pages]]
+name = "kitchen-3d-tours"
+path = "/#home"
+actions = ["js:(async()=>{const p=(await(await fetch('/api/places')).json()).places.find(x=>x.name==='Kitchen');location.hash='#view3d/'+p.id;})()", "waitfor:#v3d-stage canvas", "wait:1500", "click:[data-c=v3d-tours]", "wait:600"]
+
+[[shots.pages]]
+name = "kitchen-3d-tour-step"
+path = "/#home"
+actions = ["js:(async()=>{const r=(await(await fetch('/api/places')).json()).places.find(x=>x.name==='Kitchen');const t=(await(await fetch('/api/tours?room='+r.id)).json()).tours[0];location.hash='#view3d/'+r.id+'/'+t.id;})()", "waitfor:#v3d-stage canvas", "waitfor:[data-c=v3d-tour-next]", "wait:1500", "click:[data-c=v3d-tour-next]", "wait:4000"]
+
+[[shots.pages]]
+name = "recipes-chip"
+path = "/#recipes"
+actions = ["click:#r-chips button[data-v=bread]", "wait:400"]
+
+[[shots.pages]]
+name = "faq"
+path = "/#recipes"
+actions = ["click:#r-chips button[data-v=bread]", "click:[data-c=faq-open]", "wait:600"]
+
+[[shots.pages]]
+name = "faq-chips"
+path = "/#recipes"
+actions = ["click:#r-chips button[data-v=bread]", "click:#r-chips button[data-v=soup]", "click:[data-c=faq-open]", "wait:600"]
+
+[[shots.pages]]
+name = "ticket-long"
+path = "/#home"
+actions = ["js:(async()=>{const t=(await(await fetch('/api/tasks')).json()).find(x=>x.title.startsWith('Build the raised bed'));location.hash='#ticket/'+t.id;})()", "wait:800"]
+
+[[shots.pages]]
+name = "settings-cutover"
+path = "/#settings"
+actions = ["wait:600", "js:document.getElementById('cutover').scrollIntoView({block:'center'})"]
+
+# the Talk composer with a draft: 2 photos and a recording uploaded to the demo, text, all kept as the page keeps a draft (localStorage), then Talk opens
+[[shots.pages]]
+name = "talk-draft"
+path = "/#home"
+actions = ["js:(async()=>{const png=c=>new Promise(r=>{const e=document.createElement('canvas');e.width=e.height=96;const g=e.getContext('2d');g.fillStyle=c;g.fillRect(0,0,96,96);e.toBlob(r,'image/png');});const files=[];for(const [c,n] of [['#c0a070','one.png'],['#7090c0','two.png']]){const b=await png(c);const r=await fetch('/api/upload',{method:'POST',headers:{'x-name':n,'x-mtime':'1'},body:b});files.push((await r.json()).path);}const v=await fetch('/api/voice',{method:'POST',headers:{'content-type':'audio/ogg','x-duration':'9','x-draft':'1'},body:new Blob(['OggS demo'])});const j=await v.json();localStorage.setItem('mycue-draft-talk',JSON.stringify({text:'The flour bag on the left is the old one. Photos of the shelf before and after.',files,rec:{id:j.rec,path:j.path,secs:9,state:'done',text:'Put the baking soda back on the left.'}}));location.hash='#talk';})()", "wait:1200"]
+
+[[shots.pages]]
+name = "today-routine"
+path = "/#today"
+actions = ["wait:600", "js:document.getElementById('r-streak').scrollIntoView({block:'center'})"]
+
+[[shots.pages]]
+name = "body-graph"
+path = "/#today"
+actions = ["wait:600", "click:[data-c=routine-range]", "wait:600", "js:document.querySelector('#routine svg').scrollIntoView({block:'center'})"]
